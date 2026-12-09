@@ -107,7 +107,7 @@ static void sw_row(float y, const char *label, const char *sub, const char *key,
 /* a choice among options: a sheet */
 static const char *chKeys[16]; static const Opt *chOpts[16]; static int chN[16], nch;
 static double arPickAt; /* the Arabic font being picked (its list up, or just picked): the preview's line in Arabic */
-static void ch_pick(int i) { if (i < 0 || i >= S.pickN) return; store_set(chKeys[S.pickKey], S.pickOpts[i].v); if (!strcmp(chKeys[S.pickKey], "p2pTcpOnly")) { extern void p2p_connections_changed(void); p2p_connections_changed(); } if (!strcmp(chKeys[S.pickKey], "defaultAudioTrack")) store_set("enableDefaultAudioTrack", strcmp(S.pickOpts[i].v, "orig") ? "true" : "false"); /* (kept for older TVs and builds) */ if (!strcmp(chKeys[S.pickKey], "subsFontAr")) arPickAt = app_now(); if (!strcmp(chKeys[S.pickKey], "dlMaxRes") || !strcmp(chKeys[S.pickKey], "dlRate")) store_set("dlQuality", "custom"); /* (a choice of its own: the profile is theirs) */ if (!strcmp(chKeys[S.pickKey], "accent")) accent_apply(); }
+static void ch_pick(int i) { if (i < 0 || i >= S.pickN) return; store_set(chKeys[S.pickKey], S.pickOpts[i].v); if (!strcmp(chKeys[S.pickKey], "p2pTcpOnly")) { extern void p2p_connections_changed(void); p2p_connections_changed(); } if (!strcmp(chKeys[S.pickKey], "defaultAudioTrack")) store_set("enableDefaultAudioTrack", strcmp(S.pickOpts[i].v, "orig") ? "true" : "false"); /* (kept for older TVs and builds) */ if (!strcmp(chKeys[S.pickKey], "subsFontAr")) arPickAt = app_now(); if (!strcmp(chKeys[S.pickKey], "dlMaxRes") || !strcmp(chKeys[S.pickKey], "dlRate")) store_set("dlQuality", "custom"); /* (a choice of its own: the profile is theirs) */ if (!strcmp(chKeys[S.pickKey], "accent")) accent_apply(); if (!strcmp(chKeys[S.pickKey], "uiScale")) { extern void phone_relayout(void); phone_relayout(); } if (!strcmp(chKeys[S.pickKey], "uiTextSize")) phone_text_scale_changed(); }
 #define AR_SAMPLE "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7" /* (the Arabic fonts' sample, the same word everywhere: مرحبا) */
 static int font_wt(const char *key, const char *v, int w) { if (!strcmp(key, "subsFont")) return text_sub_weight(w, atoi(v), 0); if (!strcmp(key, "subsFontAr")) return text_sub_weight(w, 0, atoi(v)); return w; } /* a font's own name drawn in it */
 void choices_weights(const int *wt, int n); int choices_up(void);
@@ -116,7 +116,7 @@ static void ch_act(int i, int b) { (void)b; S.pickKey = i; S.pickOpts = chOpts[i
   choices_open("", lines, chN[i] < 20 ? chN[i] : 20, c, ch_pick); choices_weights(wts, chN[i] < 20 ? chN[i] : 20); if (ar) arPickAt = app_now(); }
 /* a value at a row's right: its room, so the name beside it never runs into it (the name shrinks, then takes two lines;
    a value longer than 40% of the row is shortened instead) */
-static int vpx = F_SMALL + 1; /* the value's size: smaller to fit before it is ever shortened */
+static int vpx = 24; /* the value's size: smaller to fit before it is ever shortened */
 static float value_room(const char *v, int wt) { vpx = F_SMALL + 1; float vw = text_width(v, vpx, wt, 0), cap = gw * 0.5f; if (vw > cap) { int f = (int)(vpx * cap / vw); if (f < (int)(vpx * 0.6f)) f = (int)(vpx * 0.6f); vpx = f; vw = text_width(v, vpx, wt, 0); if (vw > cap) vw = cap; } rres = 26 + 32 + 8 + 20 + vw; return vw; }
 static void ch_row(float y, const char *label, const char *sub, const char *key, const Opt *o, int n, const char *def) {
   const char *cur = store_get(key, def); const char *lb = cur; for (int k = 0; k < n; k++) if (!strcmp(o[k].v, cur)) lb = T(o[k].lb);
@@ -646,9 +646,14 @@ static float page_body(int pg, float y, const char **titleOut) { const char *tit
     case P_AUDIO: title = T("Audio"); break; /* (gone: its one row is in Playback) */
     case P_PROF: title = T("Profiles"); y = prof_page(y); break;
     case P_ROWS: title = T("Arrange rows"); y = rows_page(y); break;
-    case P_LOOK: title = T("Appearance"); y = look_preview(y); grp(y, 1); nav_row(y, NULL, 0, T("Arrange rows"), NULL, P_ROWS); y = grp_end(); grp(y, 2);
-      ch_row(y, T("Accent colour"), NULL, "accent", ACCENTS, N(ACCENTS), "logo"); y += RH;
-      ch_row(y, T("Spoilers"), NULL, "spoilers", SPOILO, N(SPOILO), "off"); y = grp_end();
+    case P_LOOK: title = T("Appearance"); y = look_preview(y); grp(y, 1); nav_row(y, NULL, 0, T("Arrange rows"), NULL, P_ROWS); y = grp_end();
+      { static const Opt UIS[] = { { "85", "Compact (85%)" }, { "100", "Comfortable (100%)" }, { "110", "Large (110%)" }, { "120", "Extra large (120%)" } };
+        static const Opt UIT[] = { { "90", "Small (90%)" }, { "100", "Comfortable (100%)" }, { "110", "Large (110%)" }, { "120", "Extra large (120%)" } };
+        grp(y, 4);
+        ch_row(y, T("UI scale"), NULL, "uiScale", UIS, N(UIS), "100"); y += RH;
+        ch_row(y, T("Text size"), NULL, "uiTextSize", UIT, N(UIT), "100"); y += RH;
+        ch_row(y, T("Accent colour"), NULL, "accent", ACCENTS, N(ACCENTS), "logo"); y += RH;
+        ch_row(y, T("Spoilers"), NULL, "spoilers", SPOILO, N(SPOILO), "off"); y = grp_end(); }
       { /* the colours: the two that follow the title (its logo, its artwork), then the twenty-eight (graphite last), in a centred grid of fives; held, a bubble of glass lifts over the colour under the finger and follows it across, picking as it goes */
         int cols = 5; float d = (SB_W - 2 * PAD - 52 - (cols - 1) * 16) / cols; if (d > 70) d = 70; int total = 30, rowsN = (total + cols - 1) / cols; float h = 26 * 2 + rowsN * d + (rowsN - 1) * 16 + 30; grp_h(y, h);
         const char *cur = store_get("accent", "logo");

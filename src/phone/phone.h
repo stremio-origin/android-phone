@@ -21,12 +21,15 @@ extern float phMiniH; /* the cast mini player's room over the bar (0 when none) 
 #define TXT3 WHITE_A(118)
 #define SURF RGB(0x1f, 0x1c, 0x28)
 #define SURF2 RGB(0x2a, 0x26, 0x36)
-#define F_LOGO 44
-#define F_H1 46
-#define F_H2 32
-#define F_BODY 25
-#define F_SMALL 21
-#define F_TINY 18
+int   ph_font_px(int base);
+float phone_ui_scale(void);
+void  phone_text_scale_changed(void);
+#define F_LOGO  ph_font_px(44)
+#define F_H1    ph_font_px(48)
+#define F_H2    ph_font_px(34)
+#define F_BODY  ph_font_px(27)
+#define F_SMALL ph_font_px(23)
+#define F_TINY  ph_font_px(20)
 #define POSTER_W 200.0f
 #define POSTER_H 300.0f
 #define WIDE_CW 320.0f

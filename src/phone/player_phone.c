@@ -134,9 +134,9 @@ static void a_dl(int a, int b) { (void)a; (void)b; if (dlMode == 2) { dlOpen = !
   if (ph_dl_add_quiet(&it, vid, ep, st)) pplat_haptic(); } /* (a torrent playing: it keeps what plays from now on, the film as it is) */
 static void a_zap(int sd, int b) { (void)b; keep(); live_zap(sd > 0 ? 1 : -1); pplat_haptic_k(HK_TICK, 0.6f); } /* a channel: the next one, or the one before */
 static void a_todl(int a, int b) { (void)a; (void)b; player_back(); app_go(SCR_DISC, NULL, 1); }
-#define TOPY 74.0f
-#define TOPR 48.0f
-#define DLX (SB_W - 320)
+#define TOPY 84.0f
+#define TOPR 46.0f
+#define DLX (SB_W - 332)
 /* the download button held: it opens into a card with everything about the download (how far, how much, how fast,
    how long left, its peers); a tap on the card folds it back; a tap on the button pauses or goes on */
 static void a_dlfold(int a, int b) { (void)a; (void)b; dlOpen = 0; keep(); pplat_haptic_k(HK_TICK, 0.5f); }
@@ -193,17 +193,18 @@ static const char *rowTag; /* the next row's format tag ("PGS", "ASS", "VobSub",
 static int rowVwt; /* the next row's value weight (a font row's: its value in that font), then the usual again */
 static float row_item(float x, float y, float w, const char *lb, const char *sub, const char *vl, int on, int spin, PFn fn, int a, int b) {
   int shown = rowShown; rowShown = -1; int vwt = rowVwt ? rowVwt : 700; rowVwt = 0; int lit = shown >= 0 ? shown : on; const char *tag = rowTag && *rowTag ? rowTag : NULL; rowTag = NULL;
-  int nl = sub && *sub ? text_wrap_count(sub, w - 130, 2, 26, 500, 0) : 0; float h = 92 + nl * 32; if (y + h < 0 || y > SB_H) return h + 10;
+  int lbPx = ph_font_px(32), subPx = ph_font_px(25), vlPx = ph_font_px(26);
+  int nl = sub && *sub ? text_wrap_count(sub, w - 130, 2, subPx, 500, 0) : 0; float h = 92 + nl * (text_line_height(subPx) + 2); if (y + h < 0 || y > SB_H) return h + 10;
   float pk = ppress(x, y, w, h); gfx_rrect(x, y, w, h, 18, lit ? col_alpha(ACC, 0.26f) : WHITE_A(pk > 0 ? (int)(14 + 20 * pk) : 8));
-  float vw = vl && *vl ? text_width(vl, 28, vwt, 0) : 0, room = 150 + vw + (on && vw > 0 ? 56 : 0);
-  if (vw > 0) { float lbw = text_width(lb, 34, lit ? 800 : 600, 0); /* (a narrow tray: the name whole, the value shortened, never the name gone to "..."; room kept for a tick or a spinner beside the value) */
+  float vw = vl && *vl ? text_width(vl, vlPx, vwt, 0) : 0, room = 150 + vw + (on && vw > 0 ? 56 : 0);
+  if (vw > 0) { float lbw = text_width(lb, lbPx, lit ? 800 : 600, 0); /* (a narrow tray: the name whole, the value shortened, never the name gone to "..."; room kept for a tick or a spinner beside the value) */
     if (lbw > w - room) { float ex = spin ? 56 : on ? 80 : 0, avail = w - 84 - ex; if (lbw + vw > avail) { float vmax = fmaxf(avail - lbw, avail * 0.4f); if (vmax < vw) vw = vmax; } room = 84 + vw + ex; } }
   float tgw = tag ? text_width(tag, 20, 800, 0.4f) + 22 : 0; /* (the format's pill after the name, the name shortened for it, never the pill) */
-  text_draw(lb, x + 30, y + 24, 34, lit ? 800 : 600, WHITE_A(lit ? 255 : 230), 0, w - room - (tag ? tgw + 12 : 0), ALIGN_START);
-  if (tag) { float lw = fminf(text_width(lb, 34, lit ? 800 : 600, 0), w - room - tgw - 12), tx = x + 30 + lw + 12, th = 32, ty = y + 24 + text_line_height(34) / 2.0f - th / 2;
+  text_draw(lb, x + 30, y + 24, lbPx, lit ? 800 : 600, WHITE_A(lit ? 255 : 230), 0, w - room - (tag ? tgw + 12 : 0), ALIGN_START);
+  if (tag) { float lw = fminf(text_width(lb, lbPx, lit ? 800 : 600, 0), w - room - tgw - 12), tx = x + 30 + lw + 12, th = 32, ty = y + 24 + text_line_height(lbPx) / 2.0f - th / 2;
     gfx_rrect(tx, ty, tgw, th, 9, WHITE_A(lit ? 34 : 20)); gfx_ring(tx, ty, tgw, th, 9, 1, WHITE_A(lit ? 70 : 44)); text_draw(tag, tx + tgw / 2, ty + th / 2 - text_line_height(20) / 2.0f, 20, 800, WHITE_A(lit ? 250 : 200), 0.4f, 0, ALIGN_CENTER); }
-  if (nl) text_draw_wrapped(sub, x + 30, y + 70, w - 130, 2, 26, 500, WHITE_A(150), 0, ALIGN_START, 32);
-  if (vl && *vl) text_draw(vl, x + w - 30, y + h / 2 - text_line_height(28) / 2.0f, 28, vwt, ACC2, 0, vw + 1, ALIGN_END);
+  if (nl) text_draw_wrapped(sub, x + 30, y + 26 + text_line_height(lbPx) + 4, w - 130, 2, subPx, 500, WHITE_A(150), 0, ALIGN_START, text_line_height(subPx) + 2);
+  if (vl && *vl) text_draw(vl, x + w - 30, y + h / 2 - text_line_height(vlPx) / 2.0f, vlPx, vwt, ACC2, 0, vw + 1, ALIGN_END);
   if (spin) spinner(x + w - 52 - (vw > 0 ? vw + 20 : 0), y + h / 2, 16); else if (on) icon_draw("ph_check", x + w - 70 - (vw > 0 ? vw + 16 : 0), y + h / 2 - 24, 48, ACC2); /* (beside its count, never on it) */
   if (fn) phit(x, y, w, h, fn, a, b); return h + 10;
 }
@@ -513,8 +514,8 @@ static void notice_draw(float osd) {
 /* ---- the frame ---- */
 #define TOPY 74.0f
 #define TOPR 48.0f
-#define LOCKX (SB_W - 204)
-#define TVX (SB_W - 88)
+#define LOCKX (SB_W - 216)
+#define TVX (SB_W - 100)
 #define DLX (SB_W - 320)
 /* ---- the title, top left: its logo (else its name), and under it smaller the year, genre and age (or S:E and the
    episode's name) ---- */
@@ -525,17 +526,17 @@ static void title_draw(float x, float maxW) {
   const char *id = player_title_id(); if (strcmp(id, ageFor)) { snprintf(ageFor, sizeof ageFor, "%s", id); ageLbl[0] = 0; ageSess++; if (*id && !player_is_trailer()) rating_get(player_title_type(), id, on_age, (void *)(uintptr_t)ageSess); }
   float ta; { const LiveCard *c = live_card(); static Tween tA; static int init; if (!init) { init = 1; tween_set(&tA, 1); } tween_to(&tA, c->on && c->tuning && c->it && strcmp(c->it->id, id) ? 0 : 1, 0.22f, EASE_CSS_EASE); tween_tick(&tA, phDt); ta = tA.v; } /* switching channels: the one left fades away, the new one comes in when it plays */
   if (ta < 0.01f) return;
-  const char *lg = player_logo(); float lh = 96, lw = 560 < maxW ? 560 : maxW, asp = 0, ty = TOPY - 50; /* the logo, big enough to read at a glance */ GLuint t = lg && *lg ? img_get(lg, (int)lw, (int)lh, &asp) : 0;
+  const char *lg = player_logo(); float lh = 86, lw = 520 < maxW ? 520 : maxW, asp = 0, ty = TOPY - 44; /* the logo, big enough to read at a glance */ GLuint t = lg && *lg ? img_get(lg, (int)lw, (int)lh, &asp) : 0;
   if (t && asp > 0) { float w = lh * asp, h = lh; if (w > lw) { w = lw; h = w / asp; } gfx_image(t, x, ty + (lh - h) / 2, w, h, 0, WHITE_A((int)(255 * ta)), 0, 0, 1, 1); }
-  else text_draw(player_name(), x, ty + lh / 2 - text_line_height(36) / 2.0f, 36, 800, WHITE_A((int)(250 * ta)), -0.4f, maxW, ALIGN_START);
-  char f[300]; player_facts(f, sizeof f); float fy = ty + lh + 8, fx = x;
-  if (f[0]) { text_draw(f, fx + 1, fy + 2, 27, 700, BLACK_A((int)(120 * ta)), 0, maxW - 90, ALIGN_START); text_draw(f, fx, fy, 27, 700, WHITE_A((int)(235 * ta)), 0, maxW - 90, ALIGN_START); fx += text_width(f, 27, 700, 0) + 16; } /* (a faint shadow: readable on bright pictures) */
-  if (ageLbl[0] && fx < x + maxW - 60) { float w = text_width(ageLbl, 20, 800, 0) + 18, h = text_line_height(27) + 2; gfx_ring(fx, fy - 1, w, h, 7, 1.5f, WHITE_A((int)(170 * ta))); text_draw(ageLbl, fx + 9, fy + h / 2 - text_line_height(20) / 2.0f - 1, 20, 800, WHITE_A((int)(220 * ta)), 0, 0, ALIGN_LEFT); } /* the age: a small outlined badge */
+  else text_draw(player_name(), x, ty + lh / 2 - text_line_height(ph_font_px(36)) / 2.0f, ph_font_px(36), 800, WHITE_A((int)(250 * ta)), -0.4f, maxW, ALIGN_START);
+  char f[300]; player_facts(f, sizeof f); float fy = ty + lh + 8, fx = x; int fpx = ph_font_px(28);
+  if (f[0]) { text_draw(f, fx + 1, fy + 2, fpx, 700, BLACK_A((int)(120 * ta)), 0, maxW - 90, ALIGN_START); text_draw(f, fx, fy, fpx, 700, WHITE_A((int)(235 * ta)), 0, maxW - 90, ALIGN_START); fx += text_width(f, fpx, 700, 0) + 16; } /* (a faint shadow: readable on bright pictures) */
+  if (ageLbl[0] && fx < x + maxW - 60) { float w = text_width(ageLbl, 21, 800, 0) + 18, h = text_line_height(fpx) + 2; gfx_ring(fx, fy - 1, w, h, 7, 1.5f, WHITE_A((int)(170 * ta))); text_draw(ageLbl, fx + 9, fy + h / 2 - text_line_height(21) / 2.0f - 1, 21, 800, WHITE_A((int)(220 * ta)), 0, 0, ALIGN_LEFT); } /* the age: a small outlined badge */
 }
 
-static float barY(void) { return SB_H - 168; } /* (the pills under it at SB_H - 118) */
-static float barX0(void) { return 160; }
-static float barX1(void) { return SB_W - 160; }
+static float barY(void) { return SB_H - 166; } /* (the pills under it at SB_H - 114) */
+static float barX0(void) { return 172; }
+static float barX1(void) { return SB_W - 172; }
 /* ---- skip intro / recap, and at the credits: watch them or the next episode, bottom right (over the bar when the
    controls are up, near the edge when not); the one that acts by itself fills up as it counts down ---- */
 extern int player_prompt(const char **b0, const char **b1, float *fill); extern void player_prompt_go(int i);
@@ -617,7 +618,7 @@ void phone_player_draw(void) {
     /* the top: slides up as it goes */
     gfx_offset_push(0, -(1 - a) * 150); gfx_opacity_push(1 - seekK.v);
     gfx_rrect(SB_W / 2 - 36, 14, 72, 8, 4, WHITE_A(130)); /* a handle at the top: a swipe down closes it */
-    title_draw(48, SB_W - 680); /* (no back button: a swipe down or the phone's Back closes it) */
+    title_draw(56, SB_W - 660); /* (no back button: a swipe down or the phone's Back closes it) */
     { int cs = cast_icon_state(); if (cs == 0) gfx_opacity_push(0.5f); circle(TVX, TOPY, TOPR, cs == 3 ? "ph_cast_on" : "ph_cast", 0, a_tv, 0); /* (connected: the TV-connected icon, nothing else) */ if (cs == 0) gfx_opacity_pop();
       if (cs == 2) { float ph = fmodf((float)app_now(), 1.2f) / 1.2f, rr = TOPR + 4 + 14 * ph; gfx_ring(TVX - rr, TOPY - rr, 2 * rr, 2 * rr, rr, 2.5f, col_alpha(ACC2 | 0xff000000u, 0.7f * (1 - ph))); } } circle(LOCKX, TOPY, TOPR, "lock", 0, a_lock, 0);
     { Item it_; char v_[SB_VID]; const Stream *s_; if (player_now(&it_, v_, sizeof v_, &s_) && !strncmp(s_->url, "file:", 5)) { /* playing a download: where the download button would be, a quiet glass capsule saying it plays from the phone (no connection needed); a tap opens Downloads */
@@ -662,8 +663,9 @@ void phone_player_draw(void) {
     double t = G.mode == 4 || G.mode == 1 ? scrubT : heldT >= 0 ? heldT : pt; /* (no jump back while the seek lands) */ float x0 = barX0(), x1 = barX1(), by = barY(), bw = x1 - x0;
     int lv = live_now(); /* a live broadcast: LIVE in red where the time left was, the bar full, no knob */
     char tl[24], tr[24]; fmt(t, tl, sizeof tl); fmt(d > t ? d - t : 0, tr + 1, sizeof tr - 1); tr[0] = '-'; if (d <= 0) snprintf(tr, sizeof tr, "--:--");
-    if (lv) { snprintf(tr, sizeof tr, "%s", T("LIVE")); text_draw(tr, x1 + 24, by - text_line_height(26) / 2.0f + 2, 26, 800, RGB(0xff, 0x4d, 0x4d), 0.5f, 0, ALIGN_START); }
-    else { text_draw(tl, x0 - 24, by - text_line_height(26) / 2.0f + 2, 26, 700, WHITE_A(235), 0, 0, ALIGN_END); text_draw(tr, x1 + 24, by - text_line_height(26) / 2.0f + 2, 26, 700, WHITE_A(200), 0, 0, ALIGN_START); }
+    int tpx = ph_font_px(28);
+    if (lv) { snprintf(tr, sizeof tr, "%s", T("LIVE")); text_draw(tr, x1 + 24, by - text_line_height(tpx) / 2.0f + 2, tpx, 800, RGB(0xff, 0x4d, 0x4d), 0.5f, 0, ALIGN_START); }
+    else { text_draw(tl, x0 - 24, by - text_line_height(tpx) / 2.0f + 2, tpx, 700, WHITE_A(235), 0, 0, ALIGN_END); text_draw(tr, x1 + 24, by - text_line_height(tpx) / 2.0f + 2, tpx, 700, WHITE_A(200), 0, 0, ALIGN_START); }
     float pd = d > 0 ? clampf((float)(t / d), 0, 1) : 0;
     if (lv) { gfx_rrect(x0, by - 5, bw, 10, 5, RGB(0xff, 0x4d, 0x4d)); } else {
     float pb = d > 0 ? (float)(player_buffered() / d) : 0; pb = clampf(pb, 0, 1); float th = G.mode == 4 || G.mode == 1 ? 14 : 10;
@@ -692,8 +694,8 @@ void phone_player_draw(void) {
       { static char an[64]; const char *m = player_aspect(); snprintf(an, sizeof an, "%s", !strcmp(m, "fill") ? T("Fill the screen") : !strcmp(m, "zoom") ? T("Zoom") : T("Original")); tween_to(&aspK, app_now() - aspAt < 1.6 ? 1 : 0, app_now() - aspAt < 1.6 ? 0.3f : 0.35f, EASE_WEB); tween_tick(&aspK, phDt);
         L[n] = aspK.v > 0.01f ? an : NULL; I[n] = "p_asp"; K[n++] = 8; } /* its name unfolds a moment after a change, then it folds back to its sign */
       float tot = 0, ws[7]; for (int i = 0; i < n; i++) { ws[i] = L[i] ? text_width(L[i], 27, 700, 0) + (I[i] ? icons_w(I[i]) + 12 : 0) + 56 : icons_w(I[i]) + 58; if (K[i] == 8 && L[i]) { float w0 = icons_w(I[i]) + 58; ws[i] = w0 + (ws[i] - w0) * aspK.v; } tot += ws[i] + 14; } tot -= 14; /* (the size pill unfolding: the others make room as it does) */
-      float x = SB_W - 40 - tot, y = SB_H - 112; if (x < 30) x = 30; /* pushed right: the stream's specs on the left */
-      { extern int player_specs(const char **t, const char **icon, int *bold, int max); const char *st[8], *si[8]; int sb[8], ns = player_specs(st, si, sb, 8); float sx = 44, cy = y + 39, lim = x - 28, fs = 23;
+      float x = SB_W - 52 - tot, y = SB_H - 114; if (x < 30) x = 30; /* pushed right: the stream's specs on the left */
+      { extern int player_specs(const char **t, const char **icon, int *bold, int max); const char *st[8], *si[8]; int sb[8], ns = player_specs(st, si, sb, 8); float sx = 56, cy = y + 39, lim = x - 28; int fs = ph_font_px(25);
         for (int i = 0; i < ns && sx < lim - 60; i++) { int b = sb[i]; float iw = si[i] ? 34 : 0, tw = text_width(st[i], fs, b ? 800 : 600, b ? 0.5f : 0), w = b ? tw + 22 : tw + iw, gap = i ? (si[i] && !si[i - 1] ? 26 : 20) : 0;
           if (si[i] && !strcmp(st[i], "|")) continue;
           char cut[100]; if (si[i] && !strcmp(si[i], "p_cc")) { snprintf(cut, sizeof cut, "%s", st[i]); char *d = strstr(cut, " \xc2\xb7 "); if (d) *d = 0; st[i] = cut; tw = text_width(st[i], fs, 600, 0); w = tw + iw; } /* the subtitle: its language alone */

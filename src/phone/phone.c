@@ -31,18 +31,40 @@ int phone_player_turning(void) { return phPlayerLayout && lastDh > lastDw && app
 void phone_relayout(void) { if (phPlayerLayout && lastDh > lastDw) turnAt = app_now(); if (lastDw > 0) { phone_layout(lastDw, lastDh); gfx_resize(lastDw, lastDh); } } /* the player opened or closed: its own layout or the pages', and the drawing's scale with it (the screen's shape may not change, so no resize comes to do it: the pages drawn at the player's scale, small in a corner, touches off) */
 static float colX; static int colOn; /* (a sheet in its column: below) */
 #define FULLW (SB_W + (colOn ? 2 * colX : 0)) /* the whole screen's width, a sheet in its column or not */
+static float uiTextMul = 0;
+void phone_text_scale_changed(void) { uiTextMul = 0; }
+float phone_ui_scale(void) {
+  int pct = atoi(store_get("uiScale", "100"));
+  if (pct < 80 || pct > 130) pct = 100;
+  return pct / 100.0f;
+}
+int ph_font_px(int base) {
+  if (uiTextMul <= 0) {
+    int pct = atoi(store_get("uiTextSize", "100"));
+    if (pct < 85 || pct > 130) pct = 100;
+    uiTextMul = pct / 100.0f;
+  }
+  int v = (int)(base * uiTextMul + 0.5f);
+  return v < 12 ? 12 : v;
+}
 void phone_layout(int dw, int dh) { lastDw = dw; lastDh = dh;
-  if (dw > dh && !phPlayerLayout) { /* sideways, the pages: the same size of things as upright (1.75 units per dp), more room across */
-    float d = pplat_density(); pxPerUnit = d > 0 ? d / 1.75f : 1; if (pxPerUnit < 0.5f) pxPerUnit = 0.5f;
-    { float uh = dh / pxPerUnit; if (uh > TABW_H) { float th = TABW_H + (uh - TABW_H) * 0.4f; pxPerUnit = dh / th; } } /* a tablet held sideways: things grow with the screen (held further off than a phone), 7" as it was, a 10" a fifth bigger, a 13" a third */
+  float us = phone_ui_scale();
+  float d = pplat_density();
+  float upd = 1.56f / us; /* comfortable baseline: 1.56 units per dp (1 unit ~= 0.64 dp), scaled by user's UI scale */
+  if (dw > dh && !phPlayerLayout) { /* sideways, the pages: same comfortable physical scale as upright, more room across */
+    pxPerUnit = d > 0 ? d / upd : 1; if (pxPerUnit < 0.5f) pxPerUnit = 0.5f;
+    { float uh = dh / pxPerUnit; if (uh > TABW_H) { float th = TABW_H + (uh - TABW_H) * 0.4f; pxPerUnit = dh / th; } } /* a tablet held sideways: things grow gently with the screen */
     sb_layout_w = floorf(dw / pxPerUnit); sb_layout_h = floorf(dh / pxPerUnit); }
-  else if (dw > dh) { sb_layout_h = 900; sb_layout_w = floorf(900.0f * dw / dh); pxPerUnit = dh / 900.0f; } /* sideways (a film): the TV player's layout, in 900 rows (a fifth bigger than the TV's 1080: a phone is held close but it is small) */
-  else { /* upright: 1.75 units per dp, so every phone shows things at the same physical size (720 on a 411 dp phone); a
-            tablet or an unfolded phone gets more room, not bigger things */
-    float d = pplat_density(); float dp = d > 0 ? dw / d : 411; sb_layout_w = floorf(clampf(dp * 1.75f, 640, 1800)); pxPerUnit = dw / sb_layout_w; sb_layout_h = floorf(dh / pxPerUnit); }
+  else if (dw > dh) { /* sideways (a film): density-aware player layout (1.68 units/dp), clamped [600..1080] so phone HUD is crisp and comfortable */
+    float dpH = d > 0 ? dh / d : 411;
+    float ph = floorf(clampf(dpH * (1.68f / us), 600, 1080));
+    sb_layout_h = ph; sb_layout_w = floorf(ph * dw / dh); pxPerUnit = dh / ph; }
+  else { /* upright: comfortable 1.56 units/dp baseline (~641 u on a 411 dp phone), user-scalable without breaking rows */
+    float dp = d > 0 ? dw / d : 411;
+    sb_layout_w = floorf(clampf(dp * upd, 580, 1800)); pxPerUnit = dw / sb_layout_w; sb_layout_h = floorf(dh / pxPerUnit); }
   float t, b; pplat_insets(&t, &b); INS_T = t / pxPerUnit; INS_B = b / pxPerUnit; insAt = app_now();
   video_set_surface(dw, dh); extern void player_layout_changed(void); player_layout_changed(); /* the picture placed for the new shape (the plane reads it in the new pixels) */
-  fprintf(stderr, "[phone] layout %.0fx%.0f for %dx%d, bars %.0f / %.0f\n", sb_layout_w, sb_layout_h, dw, dh, INS_T, INS_B);
+  fprintf(stderr, "[phone] layout %.0fx%.0f for %dx%d (density %.2f, scale %.0f%%, text %.0f%%), bars %.0f / %.0f\n", sb_layout_w, sb_layout_h, dw, dh, d, us * 100, (uiTextMul > 0 ? uiTextMul : 1) * 100, INS_T, INS_B);
 }
 
 /* ---- the finger ---- */
