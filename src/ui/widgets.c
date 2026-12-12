@@ -1,4 +1,5 @@
 #include "ui/widgets.h"
+#include "ui/glass.h"
 #include "ui/palette.h"
 #include "ui/sound.h"
 #include "ui/shared.h"
@@ -24,7 +25,7 @@ static char markId[SB_ID]; static double markAt; /* the title just marked as wat
 void glass_rrect(float x, float y, float w, float h, float r, uint32_t base, float sheenTop, float sheenBottom, float edge) {
   gfx_rrect(x, y, w, h, r, base);
   if (sheenTop > 0 || sheenBottom > 0) gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(sheenTop * 255 + 0.5f)), WHITE_A((int)(sheenBottom * 255 + 0.5f)));
-  if (edge > 0) gfx_ring(x, y, w, h, r, 1, WHITE_A((int)(edge * 255 + 0.5f)));
+  if (edge > 0) gfx_ring(x, y, w, h, r, 1.1f, WHITE_A((int)(fminf(1, edge * 1.15f) * 255 + 0.5f)));
 }
 
 /* ---- the meta line ---- */
@@ -369,8 +370,8 @@ void focus_tick(FocusPop *f, float dt) { timer_tick(&f->pop, dt); }
 /* ---- the focus lift ---- */
 #define LIFT_N 32
 #define LIFT 0.09f       /* how much it grows (clearly: the focused card must stand out at a glance) */
-#define LIFT_DUR 0.24f   /* in and out */
-#define GLARE_DUR 0.55f  /* the glare's one pass */
+#define LIFT_DUR 0.16f   /* snappy spring-like focus lift */
+#define GLARE_DUR 0.38f  /* crisp glare pass */
 typedef struct { unsigned long long key; Tween k; double t0; unsigned seen; int on; } LiftE;
 static LiftE LT[LIFT_N]; static unsigned liftFrame; static unsigned long long liftCur; static float liftDim = 1;
 /* the lift's own shadow and glass, weaker (a row melting over a background trailer: the card fades as the row does,
@@ -400,7 +401,10 @@ float lift_begin_z(unsigned long long key, int focused, float hold, float x, flo
     k = e->k.v; }
   float hk = hold > 0 ? ease_apply(EASE_IN_OUT, hold) : 0, s = (1 + zoom * k) * (1 - 0.04f * hk); /* held: it sinks a little while the line runs */
   gfx_scale_push(s, s, x + w / 2, y + h / 2);
-  if (k * liftDim > 0.002f) gfx_shadow(x, y + 14, w, h, r, 34, BLACK_A((int)(160 * k * liftDim)));
+  if (k * liftDim > 0.002f) {
+    gfx_shadow(x, y + 14, w, h, r, 34, BLACK_A((int)(145 * k * liftDim)));
+    gfx_shadow(x, y + 8, w, h, r, 26, col_alpha(ACC | 0xff000000u, 0.22f * k * liftDim));
+  }
   return k;
 }
 void lift_end(unsigned long long key, float x, float y, float w, float h, float r) {
@@ -526,9 +530,9 @@ void hold_trace_draw(float x, float y, float w, float h, float r, float p) {
 
 /* ---- the ring ---- */
 void ring_to(Ring *r, float x, float y, int instant) {
-  if (!r->shown || instant) { tween_set(&r->x, x); tween_set(&r->y, y); r->shown = 1; timer_start(&r->pop, 0.32f); r->moved = app_now(); return; } /* appears in place */
+  if (!r->shown || instant) { tween_set(&r->x, x); tween_set(&r->y, y); r->shown = 1; timer_start(&r->pop, 0.22f); r->moved = app_now(); return; } /* appears in place */
   if (r->x.to == x && r->y.to == y) return;
-  tween_to(&r->x, x, 0.3f, EASE_OUT); tween_to(&r->y, y, 0.3f, EASE_OUT); if (focus_pops(&r->moved)) timer_start(&r->pop, 0.32f); /* lands with a small pop; held, it only glides */
+  tween_to(&r->x, x, 0.18f, EASE_SNAP); tween_to(&r->y, y, 0.18f, EASE_SNAP); if (focus_pops(&r->moved)) timer_start(&r->pop, 0.22f); /* lands with a snappy pop; held, it only glides */
 }
 void ring_hide(Ring *r) { r->shown = 0; }
 void ring_tick(Ring *r, float dt) { tween_tick(&r->x, dt); tween_tick(&r->y, dt); timer_tick(&r->pop, dt); }
@@ -536,10 +540,10 @@ void ring_tick(Ring *r, float dt) { tween_tick(&r->x, dt); tween_tick(&r->y, dt)
 /* ---- the pill ---- */
 void pill_to(Pill *p, float x, float y, float w, float h) {
   float d = p->dur > 0 ? p->dur : GLIDE_DUR;
-  if (!p->shown) { tween_set(&p->x, x); tween_set(&p->y, y); tween_set(&p->w, w); tween_set(&p->h, h); p->shown = 1; tween_to(&p->a, 1, 0.2f, EASE_OUT); return; }
-  tween_to(&p->x, x, d, GLIDE_EASE); tween_to(&p->y, y, d, GLIDE_EASE); tween_to(&p->w, w, d, GLIDE_EASE); tween_to(&p->h, h, d, GLIDE_EASE); tween_to(&p->a, 1, 0.2f, EASE_OUT);
+  if (!p->shown) { tween_set(&p->x, x); tween_set(&p->y, y); tween_set(&p->w, w); tween_set(&p->h, h); p->shown = 1; tween_to(&p->a, 1, 0.14f, EASE_SNAP); return; }
+  tween_to(&p->x, x, d, GLIDE_EASE); tween_to(&p->y, y, d, GLIDE_EASE); tween_to(&p->w, w, d, GLIDE_EASE); tween_to(&p->h, h, d, GLIDE_EASE); tween_to(&p->a, 1, 0.14f, EASE_SNAP);
 }
-void pill_hide(Pill *p) { if (p->shown) { p->shown = 0; tween_to(&p->a, 0, 0.2f, EASE_OUT); } }
+void pill_hide(Pill *p) { if (p->shown) { p->shown = 0; tween_to(&p->a, 0, 0.14f, EASE_SNAP); } }
 void pill_tick(Pill *p, float dt) { tween_tick(&p->x, dt); tween_tick(&p->y, dt); tween_tick(&p->w, dt); tween_tick(&p->h, dt); tween_tick(&p->a, dt); }
 
 /* a channel's state as a mark, only once a try has said it: LIVE (st 1: a stream of it played or answered with real

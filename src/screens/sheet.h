@@ -14,8 +14,8 @@ typedef struct { float from, to, v, t, dur; int on; } QT;
 static inline void qt_set(QT *q, float v) { q->from = q->to = q->v = v; q->on = 0; q->t = 0; }
 static inline void qt_to(QT *q, float to, float dur) {
   if (q->to == to && (q->on || q->v == to)) return;
-  if (dur <= 0) { qt_set(q, to); return; }
-  q->from = q->v; q->to = to; q->t = 0; q->dur = dur * ANIM_SPEED; q->on = 1; }
+  float f = motion_factor(); if (dur <= 0 || f <= 0.00001f) { qt_set(q, to); return; }
+  q->from = q->v; q->to = to; q->t = 0; q->dur = dur * f; q->on = 1; }
 static inline void qt_tick(QT *q, float dt) { if (!q->on) return; if (dt > 0.034f) dt = 0.034f; /* a slow frame (a panel's glass made as it opens) never skips the start of a motion */ q->t += dt; float x = q->t / q->dur; if (x >= 1) { q->v = q->to; q->on = 0; } else q->v = q->from + (q->to - q->from) * ease_apply(GLIDE_EASE, x); }
 
 /* the accent highlight: appears in place (never glides in from a stale spot), fades in 0.16 s, then glides; OK gives

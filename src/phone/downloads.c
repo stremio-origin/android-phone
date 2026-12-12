@@ -342,8 +342,66 @@ static void info_of(const Stream *s, char *o, size_t c) { snprintf(o, c, "%s\n%s
 static char pgId[64], pgGroup[160]; static double pgAt; /* (a title's streams being picked by hand: the group it joins) */
 void ph_dl_group_next(const char *id, const char *group) { snprintf(pgId, sizeof pgId, "%s", id ? id : ""); snprintf(pgGroup, sizeof pgGroup, "%s", group ? group : ""); pgAt = app_now(); }
 void ph_coll_group(const char *key, const char *name, char *out, size_t cap) { char nm[120]; snprintf(nm, sizeof nm, "%s", name ? name : ""); for (int k = (int)strlen(nm); k > 0 && (nm[k] & 0xC0) == 0x80; k--) nm[k] = 0; /* (never cut inside a letter) */ snprintf(out, cap, "coll:%s\x1f%s", key, nm); }
-int ph_dl_group_is_coll(const Dl *d) { return !strncmp(d->group, "coll:", 5); }
-const char *ph_dl_group_name(const Dl *d) { if (!ph_dl_group_is_coll(d)) return d->group; const char *u = strchr(d->group, '\x1f'); return u ? u + 1 : d->group + 5; }
+int ph_dl_group_is_coll(const Dl *d) { return d && !strncmp(d->group, "coll:", 5); }
+int ph_dl_group_is_custom(const Dl *d) { return d && !strncmp(d->group, "custom:", 7); }
+int ph_dl_group_is_multi(const Dl *d) { return ph_dl_group_is_coll(d) || ph_dl_group_is_custom(d); }
+const char *ph_dl_group_name(const Dl *d) {
+  if (!d) return "";
+  if (ph_dl_group_is_custom(d)) return d->group + 7;
+  if (!ph_dl_group_is_coll(d)) return d->group;
+  const char *u = strchr(d->group, '\x1f'); return u ? u + 1 : d->group + 5;
+}
+void ph_dl_set_group(int i, const char *group) {
+  load(); if (i < 0 || i >= nd) return;
+  snprintf(D[i].group, sizeof D[i].group, "%s", group ? group : "");
+  save();
+}
+void ph_dl_ungroup(const char *group) {
+  load(); if (!group || !*group) return;
+  int ch = 0;
+  for (int i = 0; i < nd; i++) if (!strcmp(D[i].group, group)) { D[i].group[0] = 0; ch = 1; }
+  if (ch) save();
+}
+void ph_dl_move_item(int from, int to) {
+  load(); if (from < 0 || from >= nd || to < 0 || to >= nd || from == to) return;
+  Dl tmp = D[from];
+  if (from < to) memmove(&D[from], &D[from + 1], (size_t)(to - from) * sizeof(Dl));
+  else memmove(&D[to + 1], &D[to], (size_t)(from - to) * sizeof(Dl));
+  D[to] = tmp;
+  save();
+}
+static int dl_same_grp_(const Dl *a, const Dl *b) {
+  if (!a->group[0] || strcmp(a->group, b->group)) return 0;
+  return ph_dl_group_is_multi(a) || !strcmp(a->id, b->id);
+}
+void ph_dl_move_card(int firstIdx, int dir) {
+  load(); if (firstIdx < 0 || firstIdx >= nd || (dir != -1 && dir != 1)) return;
+  /* build ordered list of top-level card first-indices */
+  int cards[256], nc = 0, ci = -1;
+  for (int i = 0; i < nd && nc < 256; i++) {
+    int dup = 0;
+    if (D[i].group[0]) { for (int j = 0; j < i; j++) if (dl_same_grp_(&D[j], &D[i])) { dup = 1; break; } }
+    if (dup) continue;
+    if (i == firstIdx) ci = nc;
+    cards[nc++] = i;
+  }
+  int ti = ci + dir;
+  if (ci < 0 || ti < 0 || ti >= nc) return;
+  /* swap card ci and card ti in the top-level order, then rebuild D[] preserving intra-group order */
+  int sw = cards[ci]; cards[ci] = cards[ti]; cards[ti] = sw;
+  Dl *out = malloc((size_t)nd * sizeof(Dl)); if (!out) return;
+  int no = 0;
+  for (int c = 0; c < nc; c++) {
+    int fi = cards[c];
+    if (D[fi].group[0]) {
+      for (int i = 0; i < nd; i++) if (dl_same_grp_(&D[i], &D[fi])) out[no++] = D[i];
+    } else {
+      out[no++] = D[fi];
+    }
+  }
+  if (no == nd) { memcpy(D, out, (size_t)nd * sizeof(Dl)); save(); }
+  free(out);
+}
 static int dl_add_(const Item *it, const char *vid, const char *ep, const Stream *s, const char *group, int quiet) {
   if ((!group || !*group) && pgId[0] && !strcmp(pgId, it->id) && app_now() - pgAt < 600) { group = pgGroup; pgId[0] = 0; } /* (picked from a collection's page) */
   load(); if (s->p2p ? !p2p_available() : strncmp(s->url, "http", 4) != 0) { if (!quiet) toast(s->p2p ? T("Torrents need the app\xe2\x80\x99s engine: pick a direct link") : T("This stream can\xe2\x80\x99t be downloaded: pick another"), 2600, NULL); return 0; }

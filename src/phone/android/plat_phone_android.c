@@ -21,6 +21,7 @@
 #include "core/keys.h"
 #include "core/video.h"
 #include "core/applog.h"
+#include "core/store.h"
 #include <SDL2/SDL_timer.h>
 #include "phone/phone.h"
 
@@ -150,7 +151,20 @@ static jmethodID vm(const char *name, const char *sig) { return sm(env(), name, 
 static struct { long long st, pos, dur, buf, w, h, live; int stuck; } V; static char vErr[96]; static int surfW = 1, surfH = 1, vHasMedia; static double seekTo = -1; static Uint32 seekAt;
 static void vcall(const char *name) { JNIEnv *e = env(); jmethodID m = vm(name, "()V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m); }
 int video_init(const char *appId) { (void)appId; return 1; }
-void video_load(const char *url) { fprintf(stderr, "[video] load %.160s\n", url); JNIEnv *e = env(); jmethodID m = vm("vLoad", "(Ljava/lang/String;Ljava/lang/String;J)V"); if (!m) return;
+void pplat_audio_mode(int mode) { JNIEnv *e = env(); jmethodID m = vm("vAudioMode", "(I)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jint)mode); }
+void pplat_set_cache(int ms) { JNIEnv *e = env(); jmethodID m = vm("vSetCache", "(I)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jint)ms); }
+void pplat_net_stats(long long *bps, int *bufPct, int *cacheMs) {
+  if (bps) *bps = 0; if (bufPct) *bufPct = 0; if (cacheMs) *cacheMs = 1500;
+  if (!vHasMedia) return;
+  JNIEnv *e = env(); static jmethodID m; if (!m) m = vm("vNetStats", "()[J"); if (!m) return;
+  jlongArray a = (*e)->CallStaticObjectMethod(e, cls(e), m); if (!a) return;
+  jlong v[3] = { 0, 0, 1500 }; jsize n = (*e)->GetArrayLength(e, a); (*e)->GetLongArrayRegion(e, a, 0, n < 3 ? n : 3, v); (*e)->DeleteLocalRef(e, a);
+  if (bps) *bps = v[0]; if (bufPct) *bufPct = (int)v[1]; if (cacheMs) *cacheMs = (int)v[2];
+}
+void video_load(const char *url) { fprintf(stderr, "[video] load %.160s\n", url);
+  { const char *am = store_get("audioMode", "off"); pplat_audio_mode(!strcmp(am, "night") ? 2 : !strcmp(am, "dialogue") ? 1 : 0);
+    const char *cm = store_get("netCacheMs", "auto"); pplat_set_cache(!strcmp(cm, "auto") ? 0 : atoi(cm)); }
+  JNIEnv *e = env(); jmethodID m = vm("vLoad", "(Ljava/lang/String;Ljava/lang/String;J)V"); if (!m) return;
   const char *h = ""; /* a stream's own headers go through the app's local proxy (core/hproxy.c), as on the TV */
   jstring a = js(e, url), b = js(e, h); (*e)->CallStaticVoidMethod(e, cls(e), m, a, b, (jlong)0); (*e)->DeleteLocalRef(e, a); (*e)->DeleteLocalRef(e, b);
   memset(&V, 0, sizeof V); V.st = 1; vErr[0] = 0; vHasMedia = 1; seekTo = -1; }
@@ -215,7 +229,10 @@ int video_snap_take(unsigned char *rgba, int cap, int *w, int *h) { JNIEnv *e = 
 void video_drag(float tx, float ty, float k) { JNIEnv *e = env(); jmethodID m = vm("vDrag", "(FFF)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jfloat)tx, (jfloat)ty, (jfloat)k); }
 void video_pinch(float k) { JNIEnv *e = env(); jmethodID m = vm("vPinch", "(F)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jfloat)k); }
 void video_pinch_end(float k, char *out, size_t cap) { JNIEnv *e = env(); jmethodID m = vm("vPinchEnd", "(F)Ljava/lang/String;"); out[0] = 0; if (m) jstr_copy(e, (jstring)(*e)->CallStaticObjectMethod(e, cls(e), m, (jfloat)k), out, cap); }
-void video_size_mode(const char *mode) { JNIEnv *e = env(); jmethodID m = vm("vAspect", "(Ljava/lang/String;F)V"); if (!m) return; jstring a = js(e, mode); (*e)->CallStaticVoidMethod(e, cls(e), m, a, (jfloat)0); (*e)->DeleteLocalRef(e, a); }
+void video_size_mode(const char *mode) {
+  extern float sb_layout_w, sb_layout_h;
+  if (mode && strcmp(mode, "fit") != 0) { ph_vid_rect[0] = 0; ph_vid_rect[1] = 0; ph_vid_rect[2] = sb_layout_w; ph_vid_rect[3] = sb_layout_h; } /* (#12: keep ph_vid_rect fresh on fill/zoom) */
+  JNIEnv *e = env(); jmethodID m = vm("vAspect", "(Ljava/lang/String;F)V"); if (!m) return; jstring a = js(e, mode); (*e)->CallStaticVoidMethod(e, cls(e), m, a, (jfloat)0); (*e)->DeleteLocalRef(e, a); }
 int video_audio_unsupported(void) { return 0; }
 static int vPic; int video_has_picture(void) { return vPic; } /* (a video output exists, or its size is known: a stream with sound alone has none) */
 int video_partial_plane(void) { return 1; }
@@ -257,6 +274,7 @@ void video_ss_tick(void) {} /* (the TV's screen saver: a phone keeps its screen 
 static int fullOn; int pplat_fullscreen_on(void) { return fullOn; }
 int pplat_held(void) { JNIEnv *e = env(); static jmethodID m; if (!m) m = vm("vHeld", "()I"); return m ? (int)(*e)->CallStaticIntMethod(e, cls(e), m) : -1; } /* 1 upright, 0 sideways, -1 not known */
 void pplat_fullscreen(int on) { fullOn = on != 0; JNIEnv *e = env(); jmethodID m = vm("vFull", "(Z)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jboolean)(on != 0)); }
+void pplat_orient_mode(int mode) { JNIEnv *e = env(); jmethodID m = vm("vOrient", "(I)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jint)mode); }
 
 /* downloads: the network now, and where files can go ("kind\tpath\tfree bytes" lines) */
 int pplat_on_wifi(void) { JNIEnv *e = env(); jmethodID m = sm(e, "onWifi", "()Z"); return m ? (*e)->CallStaticBooleanMethod(e, cls(e), m) : 1; }

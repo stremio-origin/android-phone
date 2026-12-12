@@ -14,7 +14,7 @@
 
 enum { ALIGN_LEFT = 0, ALIGN_CENTER = 1, ALIGN_RIGHT = 2, ALIGN_START = 3, ALIGN_END = 4 }; /* START/END follow the UI direction */
 
-#define SB_LINE_FLAGS 16
+#define SB_LINE_FLAGS 24
 typedef struct {
   GLuint tex;        /* alpha texture of the whole line (0 while it is being made) */
   int w, h;          /* texture size in layout units (the line box: ascent + descent, more where ink reaches past it) */
@@ -24,7 +24,7 @@ typedef struct {
   int ellipsis;      /* 1 when the text was cut to fit */
   float u0, v0, u1, v1; /* where the line sits in its texture */
   int nflag;         /* flags in it (#114): a country's picture drawn over its place, which the texture leaves empty */
-  char flagCc[SB_LINE_FLAGS][3]; float flagX[SB_LINE_FLAGS], flagY[SB_LINE_FLAGS], flagS[SB_LINE_FLAGS]; /* x from the text's start, y from its baseline, the square's side (layout units) */
+  char flagCc[SB_LINE_FLAGS][16]; float flagX[SB_LINE_FLAGS], flagY[SB_LINE_FLAGS], flagS[SB_LINE_FLAGS]; /* x from the text's start, y from its baseline, the square's side (layout units); "XX" = flag, "e/<hex>" = colour emoji */
 } SbLine;
 
 #define TEXT_SUBFONTS 20

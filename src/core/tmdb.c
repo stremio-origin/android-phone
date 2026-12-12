@@ -291,9 +291,21 @@ int tmdb_has_key(void) { drain(); return key[0] != 0; }
 int tmdb_call_any(const char *path, char *url, size_t ucap, char *hdr, size_t hcap) { if (!key[0] || !apiBase[0]) return 0; call_url(path, key, url, ucap, hdr, hcap); return 1; }
 int tmdb_call(const char *path, char *url, size_t ucap, char *hdr, size_t hcap) { drain(); if (!key[0] || !apiBase[0]) return 0; call_url(path, key, url, ucap, hdr, hcap); return 1; }
 void tmdb_key_clear(void) { remove(keyPath); snprintf(key, sizeof key, "%s", builtin); resetReq = 1; }
+int tmdb_set_key_local(const char *raw) { /* save a TMDB API key locally (e.g. pasted from clipboard on phone) */
+  if (!inited) tmdb_init();
+  char k[420]; strip_ws(raw ? raw : "", k, sizeof k); if (!key_ok(k)) return 0;
+  if (!write_file(keyPath, k, strlen(k))) return 0;
+  snprintf(key, sizeof key, "%s", k); resetReq = 1; return 1;
+}
 int tmdb_builtin(void) { if (!inited) tmdb_init(); return builtin[0] != 0; }
 unsigned tmdb_generation(void) { drain(); return gen; }
-int tmdb_wanted(const char *id) { drain(); return key[0] && strcmp(i18n_lang(), "en") && is_imdb(id); }
+int tmdb_wanted(const char *id) {
+  drain(); if (!key[0] || !is_imdb(id)) return 0;
+  const char *ms = store_get("metaSource", "auto");
+  if (!strcmp(ms, "addon")) return 0; /* prioritize installed addon (e.g. AIOMetadata): never override with local TMDB */
+  if (!strcmp(ms, "tmdb")) return 1;  /* prioritize local TMDB (no addon needed): active for all languages incl. English */
+  return strcmp(i18n_lang(), "en") != 0;
+}
 static Ent *ask(const char *type, const char *id, int light) {
   if (!tmdb_wanted(id)) return NULL;
   Ent *e = find(id, 1); if (!e) return NULL;
@@ -327,6 +339,8 @@ int tmdb_episode(const TmdbLoc *L, int season, int episode, const char **name, c
 static void set_str(cJSON *o, const char *k, const char *v) { cJSON *x = cJSON_GetObjectItemCaseSensitive(o, k); if (cJSON_IsString(x)) cJSON_SetValuestring(x, v); else { cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddStringToObject(o, k, v); } }
 void tmdb_apply_meta(cJSON *m, const TmdbLoc *L) {
   if (!m || !L) return;
+  const char *ms = store_get("metaSource", "auto");
+  if (!strcmp(ms, "addon")) return; /* prioritize installed addon: keep addon metadata & posters untouched */
   const char *ul = i18n_lang(); if (!strcmp(js_str(m, "_loc", ""), ul)) return;
   if (!L->light) set_str(m, "_loc", ul); /* a row's lookup (no episodes): the page's still applies later */
   if (*L->name && strcmp(L->name, js_str(m, "name", ""))) set_str(m, "locName", L->name);
@@ -335,8 +349,8 @@ void tmdb_apply_meta(cJSON *m, const TmdbLoc *L) {
     if (!cJSON_GetObjectItemCaseSensitive(m, "_genresEn")) { cJSON *en = cJSON_DetachItemFromObjectCaseSensitive(m, "genres"); cJSON_AddItemToObject(m, "_genresEn", en ? en : cJSON_CreateArray()); } /* lookups (Similar) keep the English ones */
     else cJSON_DeleteItemFromObjectCaseSensitive(m, "genres");
     cJSON_AddItemToObject(m, "genres", g); }
-  if (*L->logo) set_str(m, "locLogo", L->logo);
-  if (*L->poster) set_str(m, "locPoster", L->poster);
+  if (*L->logo) { set_str(m, "locLogo", L->logo); if (!strcmp(ms, "tmdb")) set_str(m, "logo", L->logo); }
+  if (*L->poster) { set_str(m, "locPoster", L->poster); if (!strcmp(ms, "tmdb")) set_str(m, "poster", L->poster); }
   cJSON *v; cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(m, "videos")) {
     const char *nm, *ov; if (!tmdb_episode(L, (int)js_numstr(v, "season", -1), (int)js_numstr(v, "episode", -1), &nm, &ov)) continue;
     int hasTitle = cJSON_GetObjectItemCaseSensitive(v, "title") != NULL, hasDesc = cJSON_GetObjectItemCaseSensitive(v, "description") != NULL;
@@ -373,3 +387,73 @@ const char *tmdb_orig_lang(const char *imdbId) {
   char p[96]; snprintf(p, sizeof p, "/find/%s?external_source=imdb_id", id); snprintf(OL[k].id, sizeof OL[k].id, "%s", id); OL[k].busy = 1;
   if (!tmdb_request(p, on_orig, (void *)(intptr_t)k)) { OL[k].busy = 0; return ""; } /* (no key: nothing to know it from) */
   return NULL; }
+
+/* ---- Post-credit scene detection (TMDB keywords: duringcreditsstinger = 1, aftercreditsstinger = 2) ---- */
+static struct { char id[24], type[12]; int busy; double failAt; } ST[8];
+static int st_get(const char *id, int *out) {
+  const char *l = store_get("stingers", ""); size_t n = strlen(id);
+  for (const char *p = l; (p = strstr(p, id)); p += n)
+    if ((p == l || p[-1] == ' ') && p[n] == ':') { *out = atoi(p + n + 1); return 1; }
+  return 0;
+}
+static void st_put(const char *id, int mask) {
+  int cur = 0; if (st_get(id, &cur)) return;
+  const char *l = store_get("stingers", ""); static char b[8192];
+  snprintf(b, sizeof b, "%s%s%s:%d", l, *l ? " " : "", id, mask & 3);
+  int words = 1; for (const char *p = b; *p; p++) words += (*p == ' ');
+  char *q = b; while (words > 300 && (q = strchr(q, ' '))) { q++; words--; }
+  store_set("stingers", q ? q : b);
+}
+static void on_st_kw(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)n; int k = (int)(intptr_t)ud; cJSON *j = st == 200 ? net_json(b) : NULL;
+  if (k >= 0 && k < 8 && ST[k].busy) {
+    ST[k].busy = 0;
+    if (j) {
+      int mask = 0;
+      const cJSON *arr = js_arr(j, "keywords"); if (!arr) arr = js_arr(j, "results"); /* movie -> keywords, tv -> results */
+      const cJSON *kw;
+      cJSON_ArrayForEach(kw, arr) {
+        int kid = (int)js_num(kw, "id", 0); const char *nm = js_str(kw, "name", "");
+        if (kid == 179431 || !strcasecmp(nm, "duringcreditsstinger")) mask |= 1;
+        if (kid == 179430 || !strcasecmp(nm, "aftercreditsstinger")) mask |= 2;
+      }
+      st_put(ST[k].id, mask); ST[k].failAt = 0;
+      if (mask) fprintf(stderr, "[tmdb] %s: post-credit scenes mask=%d\n", ST[k].id, mask);
+    } else ST[k].failAt = app_now();
+  }
+  net_json_free(j);
+}
+static void on_st_find(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)n; int k = (int)(intptr_t)ud; cJSON *j = st == 200 ? net_json(b) : NULL;
+  if (k >= 0 && k < 8 && ST[k].busy) {
+    const cJSON *mv = j ? cJSON_GetArrayItem(js_arr(j, "movie_results"), 0) : NULL;
+    const cJSON *tv = j ? cJSON_GetArrayItem(js_arr(j, "tv_results"), 0) : NULL;
+    const char *kind = !strcmp(ST[k].type, "series") ? (tv ? "tv" : mv ? "movie" : "") : (mv ? "movie" : tv ? "tv" : "");
+    int tid = *kind ? (int)js_num(!strcmp(kind, "tv") ? tv : mv, "id", 0) : 0;
+    if (tid > 0) {
+      char p[96]; snprintf(p, sizeof p, "/%s/%d/keywords", kind, tid);
+      if (!tmdb_request(p, on_st_kw, (void *)(intptr_t)k)) { ST[k].busy = 0; ST[k].failAt = app_now(); }
+    } else {
+      ST[k].busy = 0; if (j) { st_put(ST[k].id, 0); ST[k].failAt = 0; } else ST[k].failAt = app_now();
+    }
+  }
+  net_json_free(j);
+}
+int tmdb_stingers(const char *type, const char *imdbId) {
+  if (!imdbId || strncmp(imdbId, "tt", 2)) return 0;
+  char id[24]; snprintf(id, sizeof id, "%.*s", (int)strcspn(imdbId, ":"), imdbId);
+  int mask = 0; if (st_get(id, &mask)) return mask;
+  double now = app_now();
+  for (int i = 0; i < 8; i++) if (!strcmp(ST[i].id, id)) {
+    if (ST[i].busy) return -1;
+    if (ST[i].failAt > 0 && now - ST[i].failAt < 60.0) return 0; /* transient error cooldown: never spam per frame */
+  }
+  int k = -1; for (int i = 0; i < 8; i++) if (!ST[i].busy && (!ST[i].failAt || now - ST[i].failAt >= 60.0)) { k = i; break; }
+  if (k < 0) return -1;
+  snprintf(ST[k].id, sizeof ST[k].id, "%s", id);
+  snprintf(ST[k].type, sizeof ST[k].type, "%s", type && !strcmp(type, "series") ? "series" : "movie");
+  ST[k].busy = 1; ST[k].failAt = 0;
+  char p[96]; snprintf(p, sizeof p, "/find/%s?external_source=imdb_id", id);
+  if (!tmdb_request(p, on_st_find, (void *)(intptr_t)k)) { ST[k].busy = 0; ST[k].failAt = now; return 0; }
+  return -1;
+}

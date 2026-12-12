@@ -40,8 +40,16 @@ static const char *const SUBFILE[TEXT_SUBFONTS] = { "roboto", "opensans", "notos
   "notonaskh", "notokufi", "cairo", "tajawal", "almarai", "amiri", "plexarabic", "changa", "readexpro", "elmessiri" };
 static char assetBase[1024]; static pthread_mutex_t subMu = PTHREAD_MUTEX_INITIALIZER;
 int text_sub_weight(int weight, int latin, int arabic) { if (latin < 0 || latin > 10) latin = 0; if (arabic < 0 || arabic > 10) arabic = 0; return (weight & 0xfff) | latin << 12 | arabic << 17; }
-enum { FID_NONE = -1, FID_TAG = -2 };                  /* a run's font: no font has it (dropped); a flag drawn as a tag */
+enum { FID_NONE = -1, FID_TAG = -2, FID_EMOJI = -3 };  /* a run's font: no font has it (dropped); a flag; a full-colour Twemoji picture */
 static unsigned char flagHas[26][26]; /* assets/flags/XX.png there (read once at start, before the text thread): #114 */
+#define EMOJI_MAX 512
+static uint32_t emojiCps[EMOJI_MAX]; static int nEmojiCps;
+static int cmp_u32(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return (x > y) - (x < y); }
+static int emoji_has(uint32_t cp) {
+  int lo = 0, hi = nEmojiCps - 1;
+  while (lo <= hi) { int mid = (lo + hi) >> 1; uint32_t v = emojiCps[mid]; if (v == cp) return 1; if (v < cp) lo = mid + 1; else hi = mid - 1; }
+  return 0;
+}
 /* bitmap: 1 = colour PNG glyphs only (drawn as a mask), -1 = FreeType could not open it; ftpx: the FT size of a fallback face */
 typedef struct { int fam, weight; FT_Face face; hb_font_t *hb; int px, ftpx, bitmap; } Font;
 #define MAX_FONTS 40
@@ -222,6 +230,10 @@ int text_init(const char *assetDir, float surfaceScale) {
   { snprintf(p, sizeof p, "%s/flags", assetDir); DIR *fd = opendir(p); struct dirent *fe; int nf = 0; /* #114: which flags this build carries (none: the tags, as before) */
     if (fd) { while ((fe = readdir(fd))) { const char *nm = fe->d_name; if (nm[0] >= 'A' && nm[0] <= 'Z' && nm[1] >= 'A' && nm[1] <= 'Z' && !strcmp(nm + 2, ".png")) { flagHas[nm[0] - 'A'][nm[1] - 'A'] = 1; nf++; } } closedir(fd); }
     fprintf(stderr, "[text] %d flag pictures\n", nf); }
+  { snprintf(p, sizeof p, "%s/emoji", assetDir); DIR *ed = opendir(p); struct dirent *ee; nEmojiCps = 0;
+    if (ed) { while ((ee = readdir(ed)) && nEmojiCps < EMOJI_MAX) { const char *nm = ee->d_name; char *end = NULL; unsigned long cp = strtoul(nm, &end, 16); if (cp > 0x7f && end && !strcmp(end, ".png")) emojiCps[nEmojiCps++] = (uint32_t)cp; } closedir(ed); }
+    if (nEmojiCps > 1) qsort(emojiCps, (size_t)nEmojiCps, sizeof emojiCps[0], cmp_u32);
+    fprintf(stderr, "[text] %d colour emoji pictures\n", nEmojiCps); }
   snprintf(p, sizeof p, "%s/fonts/InterVariable.ttf", assetDir); fontLen[0] = read_file(p, &fontData[0]);
   snprintf(p, sizeof p, "%s/fonts/Cairo.ttf", assetDir); fontLen[FAM_ARABIC] = read_file(p, &fontData[FAM_ARABIC]); /* the Arabic face: Cairo, read better on a TV than Noto Sans Arabic */
   snprintf(p, sizeof p, "%s/fonts/NotoSansArabic.ttf", assetDir); fontLen[FAM_ARABIC_FULL] = read_file(p, &fontData[FAM_ARABIC_FULL]); /* (what Cairo lacks: presentation forms some old subtitle files carry, Kurdish, Pashto, Sindhi letters) */
@@ -318,6 +330,7 @@ static int pick_font(const uint32_t *c, int i, int j) {
   uint32_t b = c[i];
   if (j == i + 1 && b < 0x80) return FAM_LATIN;
   if (is_ri(b)) return FID_TAG;
+  if (!(j > i + 1 && c[i + 1] == 0xFE0E) && emoji_has(b)) return FID_EMOJI;
   if (is_arabic((int)b)) return FAM_ARABIC;
   uint32_t req[8]; int nreq = 0, emoji = 0; req[nreq++] = b;
   for (int k = i + 1; k < j; k++) { uint32_t d = c[k];
@@ -343,7 +356,7 @@ static int pick_font(const uint32_t *c, int i, int j) {
    placed in visual order. Characters no font has are dropped, never drawn as boxes. */
 typedef struct { Font *font; unsigned gid; float x, y; short gpx; unsigned char bold; } Glyph;   /* x,y: surface px, pen position; gpx: its own size (0 = the line's) */
 typedef struct { float x, y, w, h; } Box;   /* a flag's tag outline: x from the line start, y from the baseline (surface px) */
-typedef struct { char cc[3]; float x, y, s; } FlagAt; /* a flag drawn as its picture: its place (surface px; y from the baseline) */
+typedef struct { char cc[16]; float x, y, s; } FlagAt; /* a flag or full-colour emoji drawn as its picture: its place (surface px; y from the baseline) */
 typedef struct { Glyph *g; int n, cap; float width; int cutAt; Box *box; int nbox; FlagAt fl[SB_LINE_FLAGS]; int nfl; } Shaped;
 static void glyph_push(Shaped *s, Font *f, unsigned gid, float x, float y, int bold) {
   if (s->n == s->cap) { s->cap = s->cap ? s->cap * 2 : 64; s->g = realloc(s->g, s->cap * sizeof *s->g); }
@@ -391,6 +404,16 @@ static float shape_tag(Shaped *out, const uint32_t *cps, int a, int b, int px, f
   Box *bx = &out->box[out->nbox++]; bx->x = pen + gap; bx->y = mid - h / 2; bx->w = tw + 2 * pad; bx->h = h;
   return tw + 2 * pad + 2 * gap + tracking;
 }
+static float shape_emoji(Shaped *out, uint32_t cp, int px, float tracking, float pen) {
+  if (out->nfl < SB_LINE_FLAGS) {
+    float s = px * 0.96f, gap = px * 0.08f, mid = -px * 0.36f;
+    FlagAt *f = &out->fl[out->nfl++];
+    snprintf(f->cc, sizeof f->cc, "e/%x", (unsigned)cp);
+    f->x = pen + gap; f->y = mid - s / 2; f->s = s;
+    return s + 2 * gap + tracking;
+  }
+  return 0;
+}
 static int strong_script(hb_script_t sc) { return sc && sc != HB_SCRIPT_COMMON && sc != HB_SCRIPT_INHERITED && sc != HB_SCRIPT_UNKNOWN; }
 /* the whole line: cps are logical order; returns total advance; fills `out` in visual order */
 static float shape_line(Shaped *out, const uint32_t *cps, int n, int px, int weight, float tracking) {
@@ -420,7 +443,7 @@ static float shape_line(Shaped *out, const uint32_t *cps, int n, int px, int wei
     if (fid == FID_NONE) { i = j; continue; }
     if (fid >= FAM_FB) { sc = hb_unicode_script(uf, c); if (!strong_script(sc)) sc = HB_SCRIPT_COMMON; }
     Run *p = nr ? &runs[nr - 1] : NULL;
-    if (p && p->lv == levels[i] && p->fid == fid && fid != FID_TAG && p->b == i) {
+    if (p && p->lv == levels[i] && p->fid == fid && fid != FID_TAG && fid != FID_EMOJI && p->b == i) {
       if (fid < FAM_FB || sc == HB_SCRIPT_COMMON || p->sc == sc) { p->b = j; i = j; continue; }
       if (p->sc == HB_SCRIPT_COMMON) { p->sc = sc; p->b = j; i = j; continue; }
     }
@@ -434,6 +457,7 @@ static float shape_line(Shaped *out, const uint32_t *cps, int n, int px, int wei
   for (int k = 0; k < nr; k++) {
     Run *r = &runs[map[k]];
     if (r->fid == FID_TAG) { pen += shape_tag(out, cps, r->a, r->b, px, tracking, pen); continue; }
+    if (r->fid == FID_EMOJI) { pen += shape_emoji(out, cps[r->a], px, tracking, pen); continue; }
     Font *f = r->fid >= FAM_FB ? fb_font(r->fid - FAM_FB) : font_get(r->fid, rw); if (!f) f = font_get(FAM_LATIN, rw); if (!f) continue;
     if ((r->fid == FAM_LATIN && sl) || (r->fid == FAM_ARABIC && sa)) { /* the viewer's subtitle font, where it has every letter of the run (else the app's own) */
       Font *s2 = font_get(FAM_SUB + (r->fid == FAM_LATIN ? sl - 1 : 10 + sa - 1), rw); int all = s2 != NULL;
@@ -582,7 +606,7 @@ static void upload_line(unsigned char *bmp, int w, int hgt, int asc, int top, Sb
   out->w = w; out->h = hgt; out->baseline = asc; out->top = (float)top;
 }
 static void flags_to_line(const FlagAt *fl, int n, SbLine *out) { /* surface px into the line's layout units */
-  out->nflag = n < SB_LINE_FLAGS ? n : SB_LINE_FLAGS; for (int i = 0; i < out->nflag; i++) { memcpy(out->flagCc[i], fl[i].cc, 3); out->flagX[i] = fl[i].x / sscale; out->flagY[i] = fl[i].y / sscale; out->flagS[i] = fl[i].s / sscale; } }
+  out->nflag = n < SB_LINE_FLAGS ? n : SB_LINE_FLAGS; for (int i = 0; i < out->nflag; i++) { memcpy(out->flagCc[i], fl[i].cc, sizeof out->flagCc[i]); out->flagX[i] = fl[i].x / sscale; out->flagY[i] = fl[i].y / sscale; out->flagS[i] = fl[i].s / sscale; } }
 static int rasterise(Shaped *s, int px, SbLine *out, AtlasSlot *slot) { int w, h, asc, top; unsigned char *bmp = raster_bitmap(s, px, &w, &h, &asc, &top); upload_line(bmp, w, h, asc, top, out, slot); free(bmp); return 1; }
 
 /* cut with an ellipsis so the shaped width fits maxW (surface px); returns the new cps count */
@@ -705,7 +729,9 @@ void text_flags_on(int on) { flagsOn = on; }
 static void draw_flags(const SbLine *l, float X, float Y, uint32_t color, float x0, float room, int fl, int fr) {
   if (!flagsOn) return;
   for (int i = 0; i < l->nflag; i++) { float s = l->flagS[i], asp = 0; int d = (int)(s * sscale + 0.5f); d = d <= 24 ? 24 : d <= 36 ? 36 : d <= 48 ? 48 : 72; /* (decoded near the size drawn: no shimmer on stripes in a list) */
-    char u[1200]; snprintf(u, sizeof u, "file://%s/flags/%s.png", assetBase, l->flagCc[i]);
+    char u[1200];
+    if (l->flagCc[i][0] == 'e' && l->flagCc[i][1] == '/') snprintf(u, sizeof u, "file://%s/emoji/%s.png", assetBase, l->flagCc[i] + 2);
+    else snprintf(u, sizeof u, "file://%s/flags/%s.png", assetBase, l->flagCc[i]);
     GLuint t = img_get_shaped(u, d, d, 0, 1); (void)asp; if (!t) continue; /* (one per size: a picture asked by its address alone keeps its first size) */
     float fx = gfx_mirrored() ? X + l->w - 2.0f / sscale - l->flagX[i] - s : X + 2.0f / sscale + l->flagX[i], fy = Y + l->baseline + l->flagY[i];
     unsigned a = color >> 24; if (fl || fr) a = (unsigned)(a * strip_fade_at(X + 2.0f / sscale + l->flagX[i] + s / 2, x0, room, fl, fr) + 0.5f); if (!a) continue;

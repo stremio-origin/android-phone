@@ -113,6 +113,13 @@ int profiles_add(const char *name, unsigned seed, int pal, char *outId, size_t c
   pr[npr++] = p; save(); if (outId) snprintf(outId, cap, "%s", p.id); fprintf(stderr, "[profiles] added %s (%d now)\n", p.id, profiles_count()); return 1; }
 int profiles_rename(const char *id, const char *name) { Profile *p = rec(id); if (!p || p->del || !name_ok(name)) return 0; if (!strcmp(p->name, name)) return 1; snprintf(p->name, sizeof p->name, "%s", name); stamp(p); save(); return 1; }
 int profiles_set_face(const char *id, unsigned seed, int pal) { Profile *p = rec(id); if (!p || p->del) return 0; p->seed = seed; p->pal = ((pal % PROF_PALETTES) + PROF_PALETTES) % PROF_PALETTES; stamp(p); save(); return 1; }
+int profiles_set_kids(const char *id, int on) { Profile *p = rec(id); if (!p || p->del) return 0; if (p->kids == (on ? 1 : 0)) return 1; p->kids = on ? 1 : 0; stamp(p); save(); return 1; }
+int profiles_move(const char *id, int dir) { if (!id || !*id || !dir) return 0; int at = -1; for (int i = 0; i < nlive; i++) if (!strcmp(pr[live[i]].id, id)) { at = i; break; }
+  int to = at + (dir > 0 ? 1 : -1); if (at < 0 || to < 0 || to >= nlive || !strcmp(id, PROF_MAIN)) return 0;
+  for (int i = 0; i < nlive; i++) pr[live[i]].ord = i; /* (the order as it shows: a clean sequence to swap in) */
+  int a = pr[live[at]].ord, b = pr[live[to]].ord; pr[live[at]].ord = b; pr[live[to]].ord = a;
+  stamp(&pr[live[at]]); stamp(&pr[live[to]]); save(); return 1; }
+int profiles_kids_active(void) { const Profile *p = profiles_get(profiles_active()); return p && p->kids ? 1 : 0; }
 int profiles_set_pin(const char *id, const char *pin4) { Profile *p = rec(id); if (!p || p->del) return 0;
   if (!pin4) p->pin[0] = 0; else { if (!pin_ok_form(pin4)) return 0; unsigned char b[6]; if (!rnd(b, 6)) return 0; char salt[16]; hexs(b, 6, salt); char h[40]; pin_hash(salt, pin4, h); snprintf(p->pin, sizeof p->pin, "%s$%s", salt, h); }
   stamp(p); save(); fprintf(stderr, "[profiles] %s %s\n", id, pin4 ? "locked" : "unlocked"); return 1; }

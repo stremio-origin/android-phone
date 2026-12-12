@@ -21,12 +21,15 @@ extern float phMiniH; /* the cast mini player's room over the bar (0 when none) 
 #define TXT3 WHITE_A(118)
 #define SURF RGB(0x1f, 0x1c, 0x28)
 #define SURF2 RGB(0x2a, 0x26, 0x36)
-#define F_LOGO 44
-#define F_H1 46
-#define F_H2 32
-#define F_BODY 25
-#define F_SMALL 21
-#define F_TINY 18
+int   ph_font_px(int base);
+float phone_ui_scale(void);
+void  phone_text_scale_changed(void);
+#define F_LOGO  ph_font_px(44)
+#define F_H1    ph_font_px(48)
+#define F_H2    ph_font_px(34)
+#define F_BODY  ph_font_px(27)
+#define F_SMALL ph_font_px(23)
+#define F_TINY  ph_font_px(20)
 #define POSTER_W 200.0f
 #define POSTER_H 300.0f
 #define WIDE_CW 320.0f
@@ -106,8 +109,14 @@ void ph_download_group(const Item *it, const char *const *vids, const char *cons
 void ph_download_items(const Item *its, int n, const char *group); /* several titles (a collection's films), each its best fit, kept as one */
 void ph_dl_group_next(const char *id, const char *group); /* the next download of this title (its streams picked by hand) joins this group */
 void ph_coll_group(const char *key, const char *name, char *out, size_t cap); /* a collection's group: "coll:<key>" and its name */
-const char *ph_dl_group_name(const Dl *d); /* a group's shown name (a collection's own name) */
+const char *ph_dl_group_name(const Dl *d); /* a group's shown name (a collection's or custom stack's own name) */
 int ph_dl_group_is_coll(const Dl *d);
+int ph_dl_group_is_custom(const Dl *d);
+int ph_dl_group_is_multi(const Dl *d);
+void ph_dl_set_group(int i, const char *group);
+void ph_dl_ungroup(const char *group);
+void ph_dl_move_item(int from, int to);
+void ph_dl_move_card(int firstIdx, int dir);
 int  ph_dl_choosing(int *done, int *total, int *finished); /* a series: the sheet to pick seasons and episodes */
 int  ph_dl_count(void); const Dl *ph_dl_get(int i); int ph_dl_active(void);
 int  ph_dl_state(const char *id, const char *vid, float *prog);     /* -1 none, else DL_* */
@@ -181,6 +190,9 @@ int  cast_from_player(const Stream *s, const char *type, const char *id, const c
 
 /* ---- the platform's phone part ---- */
 float pplat_density(void);
+void  pplat_audio_mode(int mode);
+void  pplat_set_cache(int ms);
+void  pplat_net_stats(long long *bps, int *bufPct, int *cacheMs);
 void  pplat_insets(float *top, float *bottom);
 float pplat_keyboard(void);          /* the keyboard's height in pixels (0 = down) */
 extern float KB_H;                   /* the keyboard's height in units: what sits at the bottom rides above it */

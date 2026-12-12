@@ -13,6 +13,7 @@
 #include "ui/text.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
+#include "ui/glass.h"
 #include "screens/player.h"
 
 float sb_layout_w = 720, sb_layout_h = 1600, INS_T, INS_B, KB_H, phDt = 1 / 60.0f;
@@ -27,22 +28,44 @@ static float pxPerUnit = 1; static double insAt;
 static int lastDw, lastDh; int phPlayerLayout; /* the player is up: its own sideways rows */
 int ph_tabw(void) { return !phPlayerLayout && SB_W > SB_H && SB_H >= 950; } /* a tablet (or an unfolded phone) held sideways: the pages laid out as a hub; a phone sideways is never this tall */
 static double turnAt; /* the player opened on an upright screen: the phone is turning sideways */
-int phone_player_turning(void) { return phPlayerLayout && lastDh > lastDw && app_now() - turnAt < 1.2; } /* (until the turn lands: the page stays, the player never drawn upright; a screen that never turns: shown anyway after 1.2 s) */
+int phone_player_turning(void) { const char *om = store_get("playerOrient", "landscape"); if (strcmp(om, "landscape") != 0) return 0; return phPlayerLayout && lastDh > lastDw && app_now() - turnAt < 1.2; } /* (#15: only wait for sideways turn when locked to landscape) */
 void phone_relayout(void) { if (phPlayerLayout && lastDh > lastDw) turnAt = app_now(); if (lastDw > 0) { phone_layout(lastDw, lastDh); gfx_resize(lastDw, lastDh); } } /* the player opened or closed: its own layout or the pages', and the drawing's scale with it (the screen's shape may not change, so no resize comes to do it: the pages drawn at the player's scale, small in a corner, touches off) */
 static float colX; static int colOn; /* (a sheet in its column: below) */
 #define FULLW (SB_W + (colOn ? 2 * colX : 0)) /* the whole screen's width, a sheet in its column or not */
+static float uiTextMul = 0;
+void phone_text_scale_changed(void) { uiTextMul = 0; }
+float phone_ui_scale(void) {
+  int pct = atoi(store_get("uiScale", "100"));
+  if (pct < 80 || pct > 130) pct = 100;
+  return pct / 100.0f;
+}
+int ph_font_px(int base) {
+  if (uiTextMul <= 0) {
+    int pct = atoi(store_get("uiTextSize", "100"));
+    if (pct < 85 || pct > 130) pct = 100;
+    uiTextMul = pct / 100.0f;
+  }
+  int v = (int)(base * uiTextMul + 0.5f);
+  return v < 12 ? 12 : v;
+}
 void phone_layout(int dw, int dh) { lastDw = dw; lastDh = dh;
-  if (dw > dh && !phPlayerLayout) { /* sideways, the pages: the same size of things as upright (1.75 units per dp), more room across */
-    float d = pplat_density(); pxPerUnit = d > 0 ? d / 1.75f : 1; if (pxPerUnit < 0.5f) pxPerUnit = 0.5f;
-    { float uh = dh / pxPerUnit; if (uh > TABW_H) { float th = TABW_H + (uh - TABW_H) * 0.4f; pxPerUnit = dh / th; } } /* a tablet held sideways: things grow with the screen (held further off than a phone), 7" as it was, a 10" a fifth bigger, a 13" a third */
+  float us = phone_ui_scale();
+  float d = pplat_density();
+  float upd = 1.56f / us; /* comfortable baseline: 1.56 units per dp (1 unit ~= 0.64 dp), scaled by user's UI scale */
+  if (dw > dh && !phPlayerLayout) { /* sideways, the pages: same comfortable physical scale as upright, more room across */
+    pxPerUnit = d > 0 ? d / upd : 1; if (pxPerUnit < 0.5f) pxPerUnit = 0.5f;
+    { float uh = dh / pxPerUnit; if (uh > TABW_H) { float th = TABW_H + (uh - TABW_H) * 0.4f; pxPerUnit = dh / th; } } /* a tablet held sideways: things grow gently with the screen */
     sb_layout_w = floorf(dw / pxPerUnit); sb_layout_h = floorf(dh / pxPerUnit); }
-  else if (dw > dh) { sb_layout_h = 900; sb_layout_w = floorf(900.0f * dw / dh); pxPerUnit = dh / 900.0f; } /* sideways (a film): the TV player's layout, in 900 rows (a fifth bigger than the TV's 1080: a phone is held close but it is small) */
-  else { /* upright: 1.75 units per dp, so every phone shows things at the same physical size (720 on a 411 dp phone); a
-            tablet or an unfolded phone gets more room, not bigger things */
-    float d = pplat_density(); float dp = d > 0 ? dw / d : 411; sb_layout_w = floorf(clampf(dp * 1.75f, 640, 1800)); pxPerUnit = dw / sb_layout_w; sb_layout_h = floorf(dh / pxPerUnit); }
+  else if (dw > dh) { /* sideways (a film): density-aware player layout (1.68 units/dp), clamped [600..1080] so phone HUD is crisp and comfortable */
+    float dpH = d > 0 ? dh / d : 411;
+    float ph = floorf(clampf(dpH * (1.68f / us), 600, 1080));
+    sb_layout_h = ph; sb_layout_w = floorf(ph * dw / dh); pxPerUnit = dh / ph; }
+  else { /* upright: comfortable 1.56 units/dp baseline (~641 u on a 411 dp phone), user-scalable without breaking rows */
+    float dp = d > 0 ? dw / d : 411;
+    sb_layout_w = floorf(clampf(dp * upd, 580, 1800)); pxPerUnit = dw / sb_layout_w; sb_layout_h = floorf(dh / pxPerUnit); }
   float t, b; pplat_insets(&t, &b); INS_T = t / pxPerUnit; INS_B = b / pxPerUnit; insAt = app_now();
   video_set_surface(dw, dh); extern void player_layout_changed(void); player_layout_changed(); /* the picture placed for the new shape (the plane reads it in the new pixels) */
-  fprintf(stderr, "[phone] layout %.0fx%.0f for %dx%d, bars %.0f / %.0f\n", sb_layout_w, sb_layout_h, dw, dh, INS_T, INS_B);
+  fprintf(stderr, "[phone] layout %.0fx%.0f for %dx%d (density %.2f, scale %.0f%%, text %.0f%%), bars %.0f / %.0f\n", sb_layout_w, sb_layout_h, dw, dh, d, us * 100, (uiTextMul > 0 ? uiTextMul : 1) * 100, INS_T, INS_B);
 }
 
 /* ---- the finger ---- */
@@ -270,12 +293,13 @@ float sheet_panel(float h, float a) {
   return y;
 }
 /* a list of choices */
-static struct { char title[128]; char l[14][128]; int n, cur, wt[14]; void (*pick)(int); Scroll v; } CH; /* wt: a row's own weight (a font's name in that font), 0 the list's */
+#define CH_MAX 72 /* (a list of every language: 60 and more; it scrolls) */
+static struct { char title[128]; char l[CH_MAX][128]; int n, cur, wt[CH_MAX], first; void (*pick)(int); Scroll v; } CH; /* wt: a row's own weight (a font's name in that font), 0 the list's */
 static void ch_act(int i, int b) { (void)b; ph_sheet_close(); if (CH.pick) CH.pick(i); }
 static void ch_draw(float a) {
   float rowH = 92, listH = CH.n * rowH, maxList = SB_H * 0.6f; if (listH > maxList) listH = maxList; float h = 116 + listH + INS_B + 24, y = sheet_panel(h, a), x0 = 12 + 20, xw = SB_W - 2 * x0;
   text_draw(CH.title, SB_W / 2, y + 40, F_BODY + 2, 800, TXT, -0.2f, SB_W - 2 * PAD, ALIGN_CENTER);
-  float top = y + 100; gfx_clip_push(0, top, SB_W, listH); CH.v.max = CH.n * rowH - listH; scroll_tick(&CH.v); ph_drag(0, top, SB_W, listH, &CH.v, 1);
+  float top = y + 100; gfx_clip_push(0, top, SB_W, listH); CH.v.max = CH.n * rowH - listH; if (CH.first) { CH.first = 0; float p = CH.cur * rowH - listH / 2 + rowH / 2; if (p > CH.v.max) p = CH.v.max; if (p < 0) p = 0; CH.v.pos = p; } /* (the picked one in view as it opens) */ scroll_tick(&CH.v); ph_drag(0, top, SB_W, listH, &CH.v, 1);
   gfx_rrect(x0, top - CH.v.pos, xw, CH.n * rowH, 26, WHITE_A(10)); /* the list's own group, as on a phone's settings */
   for (int i = 0; i < CH.n; i++) { float ry = top + i * rowH - CH.v.pos; if (ry + rowH < top || ry > top + listH) continue; int on = i == CH.cur;
     { float pk = press_k(x0, ry, xw, rowH); if (pk > 0) gfx_rrect(x0, ry, xw, rowH, i == 0 || i == CH.n - 1 ? 26 : 0, WHITE_A((int)(22 * pk))); }
@@ -287,8 +311,8 @@ static void ch_draw(float a) {
 }
 static const PhSheet chSheet = { ch_draw, NULL, NULL };
 void choices_open(const char *title, const char **lines, int n, int cur, void (*pick)(int i)) {
-  snprintf(CH.title, sizeof CH.title, "%s", title); CH.n = n > 14 ? 14 : n; for (int i = 0; i < CH.n; i++) snprintf(CH.l[i], sizeof CH.l[i], "%s", lines[i]); CH.cur = cur; CH.pick = pick; memset(&CH.v, 0, sizeof CH.v); memset(CH.wt, 0, sizeof CH.wt); ph_sheet_open(&chSheet); }
-void choices_weights(const int *wt, int n) { for (int i = 0; i < n && i < 14; i++) CH.wt[i] = wt[i]; } /* (after choices_open: each row in its own font) */
+  snprintf(CH.title, sizeof CH.title, "%s", title); CH.n = n > CH_MAX ? CH_MAX : n; for (int i = 0; i < CH.n; i++) snprintf(CH.l[i], sizeof CH.l[i], "%s", lines[i]); CH.cur = cur; CH.pick = pick; memset(&CH.v, 0, sizeof CH.v); CH.first = cur > 0 && cur < CH.n; memset(CH.wt, 0, sizeof CH.wt); ph_sheet_open(&chSheet); }
+void choices_weights(const int *wt, int n) { for (int i = 0; i < n && i < CH_MAX; i++) CH.wt[i] = wt[i]; } /* (after choices_open: each row in its own font) */
 int choices_up(void) { return sheet == &chSheet; }
 
 /* ---- the bar at the bottom: the profile (or Back) on the left, the three places in a glass pill, Search and
@@ -396,18 +420,26 @@ static void lglass_p(float x, float y, float w, float h, float r, uint32_t tint,
   if (glassOk == 1 && gmOk && !getenv("SB_OLDGLASS")) { float u0, v0, u1, v1; glass_uv(x, y, w, h, &u0, &v0, &u1, &v1); (void)tint;
     { float n = w * 0.013f + h * 0.007f, tm = (float)app_now() * (1 + 0.13f * n) + 17.0f * n, ph = 2.39f * n; /* (each pill's own pace, from its size: from its place on screen, a row scrolled made its light jump) */ /* a lens drifting along it on its own pace, as the main build's bar */
       float su = 0.5f + 0.42f * (0.55f * sinf(tm * 0.27f + ph) + 0.3f * sinf(tm * 0.43f + 2.0f + 1.7f * ph) + 0.15f * sinf(tm * 0.71f + 4.4f + 2.3f * ph)); gfx_lens_spot(su, 0.9f); }
-    gfx_shadow(x, y + 21, w, h, r, 70, BLACK_A(64)); gfx_liquid_lens(gm[0].tex, gb[0].tex, x, y, w, h, r, fminf(95 * 1.75f, fminf(w, h) * 1.45f), press, /* (bent in measure with its size: a small pill bent as hard as the bar showed the blur's grain) */ u0, v0, u1, v1); return; } /* (bent a little harder than liquid-glass-react's 70) */
-  lglass_old(x, y, w, h, r, tint); }
+    gfx_shadow(x, y + 21, w, h, r, 70, BLACK_A(64)); gfx_liquid_lens(gm[0].tex, gb[0].tex, x, y, w, h, r, fminf(95 * 1.75f, fminf(w, h) * 1.45f), press, /* (bent in measure with its size: a small pill bent as hard as the bar showed the blur's grain) */ u0, v0, u1, v1);
+    if (press > 0.01f) { gfx_rrect(x, y, w, h, r, WHITE_A((int)(24 * press))); gfx_ring(x, y, w, h, r, 1.3f, col_alpha(ACC2 | 0xff000000u, 0.42f * press)); }
+    return; } /* (bent a little harder than liquid-glass-react's 70) */
+  lglass_old(x, y, w, h, r, tint);
+  if (press > 0.01f) { gfx_rrect(x, y, w, h, r, WHITE_A((int)(24 * press))); gfx_ring(x, y, w, h, r, 1.3f, col_alpha(ACC2 | 0xff000000u, 0.42f * press)); } }
 __attribute__((unused)) static void lglass(float x, float y, float w, float h, float r, uint32_t tint) { lglass_p(x, y, w, h, r, tint, 0); }
-/* its "elasticity" (0.15): near the finger (within 200 of its edges) it leans towards it and stretches along that way;
-   pressed, 0.96; each eased over 0.2 s */
-typedef struct { float tx, ty, sx, sy; } Elx;
+/* Liquid Glass v3.4 elastic physics (ported from physics.ts HOVER_X 17/0.42 & HOVER_Y 12/0.34):
+   width and height use out-of-phase damped springs so pressed glass swells & wobbles like a liquid droplet */
+typedef struct { float tx, ty, sx, sy, vx, vy; } Elx;
 static void elastic(Elx *e, float x, float y, float w, float h, int pressed) { float tx = 0, ty = 0, sx = 1, sy = 1, cx = x + w / 2, cy = y + h / 2;
+  if (e->sx == 0) { e->sx = e->sy = 1; }
   if (F.down) { float dx = F.x - cx, dy = F.y - cy, ex = fmaxf(0, fabsf(dx) - w / 2), ey = fmaxf(0, fabsf(dy) - h / 2), ed = sqrtf(ex * ex + ey * ey), zone = 200 * 1.75f;
     if (ed < zone) { float fade = 1 - ed / zone, cd = sqrtf(dx * dx + dy * dy); tx = dx * 0.15f * 0.1f * fade; ty = dy * 0.15f * 0.1f * fade;
       if (cd > 0) { float nx = dx / cd, ny = dy / cd, si = fminf(cd / (300 * 1.75f), 1) * 0.15f * fade; sx = fmaxf(0.8f, 1 + fabsf(nx) * si * 0.3f - fabsf(ny) * si * 0.15f); sy = fmaxf(0.8f, 1 + fabsf(ny) * si * 0.3f - fabsf(nx) * si * 0.15f); } } }
-  if (pressed) { sx = sy = 0.96f; }
-  float k = clampf(phDt / 0.2f * 2.2f, 0, 1); e->tx += (tx - e->tx) * k; e->ty += (ty - e->ty) * k; e->sx += (sx - e->sx) * k; e->sy += (sy - e->sy) * k; if (e->sx == 0) { e->sx = e->sy = 1; } }
+  if (pressed) { sx = 1.045f; sy = 1.06f; } /* Liquid Glass v3.4 press swell (GlassButton) */
+  float k = clampf(phDt * 18.0f, 0, 1); e->tx += (tx - e->tx) * k; e->ty += (ty - e->ty) * k;
+  LgSpring spx = { e->sx, e->vx }, spy = { e->sy, e->vy };
+  lg_spring_step(&spx, sx, LG_HOVER_XW, LG_HOVER_XZ, phDt);
+  lg_spring_step(&spy, sy, LG_HOVER_YW, LG_HOVER_YZ, phDt);
+  e->sx = spx.x; e->vx = spx.v; e->sy = spy.x; e->vy = spy.v; }
 static void el_push(const Elx *e, float cx, float cy) { gfx_offset_push(e->tx, e->ty); gfx_scale_push(e->sx ? e->sx : 1, e->sy ? e->sy : 1, cx, cy); }
 static void el_pop(void) { gfx_scale_pop(); gfx_offset_pop(); }
 /* the words and signs on it: the library's text shadow (0 2 12, 40 % black) */

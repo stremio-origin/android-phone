@@ -47,6 +47,9 @@ int  profiles_add(const char *name, unsigned seed, int pal, char *outId, size_t 
 int  profiles_rename(const char *id, const char *name);
 void profiles_short(const char *in, char *out, size_t cap); /* a name cut to PROF_NAME_MAX characters (older, longer ones shown so) */
 int  profiles_set_face(const char *id, unsigned seed, int pal);
+int  profiles_set_kids(const char *id, int on);   /* a child's profile: adult-flagged catalogs and addons stay out */
+int  profiles_move(const char *id, int dir);      /* -1 earlier, +1 later (main stays first); 0 at the ends */
+int  profiles_kids_active(void);                  /* the profile in use is a child's */
 int  profiles_set_pin(const char *id, const char *pin4);   /* pin4 NULL: unlocked */
 int  profiles_check_pin(const char *id, const char *pin4); /* 1 right (or not locked) */
 int  profiles_locked(const char *id);

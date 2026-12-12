@@ -76,9 +76,11 @@ typedef struct Req {
   int status; unsigned char *body; size_t len, cap; int cancelled, done;
   int size; double total;  /* net_size: only the headers are read */
   int file;                /* net_file: url is a local path */
+  int canRetry, tries, oom; long retryAfterMs; char etag[128]; /* a GET that failed on the way (not the server's no): tried again, a little later; oom: the body could not grow; etag: captured ETag for 304 conditional GET */
   double startMs;          /* when a worker took it (monotonic ms): net_running_ms */
   struct Req *next;
 } Req;
+#define NET_MAX_BODY (16u * 1024 * 1024) /* a catalog or a title page; a runaway answer is not kept (the TV has 1 GB) */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static Req *queue, *queueTail, *slowQ, *slowTail, *finished, *inflight[11], *fqueue, *fqueueTail;
@@ -93,7 +95,8 @@ static unsigned nextId = 1; static int npending;
 static size_t on_data(char *p, size_t s, size_t n, void *ud) {
   Req *r = ud; size_t add = s * n;
   if (r->cancelled) return 0;
-  if (r->len + add + 1 > r->cap) { r->cap = (r->len + add + 1) * 2; r->body = realloc(r->body, r->cap); }
+  if (add > NET_MAX_BODY || r->len + add + 1 > NET_MAX_BODY) { r->oom = 1; return 0; } /* (an answer bigger than a title page: stopped, not the whole TV's memory) */
+  if (r->len + add + 1 > r->cap) { size_t cap = (r->len + add + 1) * 2; if (cap > NET_MAX_BODY) cap = NET_MAX_BODY; unsigned char *b = realloc(r->body, cap); if (!b) { r->oom = 1; return 0; } r->body = b; r->cap = cap; }
   memcpy(r->body + r->len, p, add); r->len += add; r->body[r->len] = 0; return add;
 }
 /* net_size: "Content-Range: bytes 0-0/<total>" (a 200 instead: its Content-Length); each redirect starts over */
@@ -102,6 +105,55 @@ static size_t on_header(char *p, size_t s, size_t n, void *ud) {
   if (!strncmp(h, "HTTP/", 5)) { r->total = 0; r->status = atoi(strchr(h, ' ') ? strchr(h, ' ') + 1 : "0"); }
   else if (!strncasecmp(h, "content-range:", 14)) { char *sl = strrchr(h, '/'); if (sl) r->total = atof(sl + 1); }
   else if (!strncasecmp(h, "content-length:", 15) && r->status == 200) r->total = atof(h + 15);
+  else if (!strncasecmp(h, "retry-after:", 12)) { long s = atol(h + 12); if (s > 0 && s <= 120) r->retryAfterMs = s * 1000; } /* (a server asking for a moment: one wait, not a hammering) */
+  return len;
+}
+/* ---- ETag conditional GET cache (48-entry LRU, up to 512 KB per body) ----------------------- */
+#define ETAG_SLOTS 128
+#define ETAG_MAX_BODY (512u * 1024)
+static pthread_mutex_t etagMu = PTHREAD_MUTEX_INITIALIZER;
+static struct { char *url; char etag[128]; unsigned char *body; size_t len; unsigned tick; } etagC[ETAG_SLOTS];
+static unsigned etagTick;
+static int etag_find_hdr(const char *url, char *out, size_t cap) {
+  int ok = 0; pthread_mutex_lock(&etagMu);
+  for (int i = 0; i < ETAG_SLOTS; i++) if (etagC[i].url && !strcmp(etagC[i].url, url)) { snprintf(out, cap, "%s", etagC[i].etag); etagC[i].tick = ++etagTick; ok = 1; break; }
+  pthread_mutex_unlock(&etagMu); return ok;
+}
+static int etag_take_body(const char *url, unsigned char **body, size_t *len) {
+  int ok = 0; pthread_mutex_lock(&etagMu);
+  for (int i = 0; i < ETAG_SLOTS; i++) if (etagC[i].url && !strcmp(etagC[i].url, url) && etagC[i].body) {
+    unsigned char *cp = malloc(etagC[i].len + 1);
+    if (cp) { memcpy(cp, etagC[i].body, etagC[i].len); cp[etagC[i].len] = 0; *body = cp; *len = etagC[i].len; etagC[i].tick = ++etagTick; ok = 1; }
+    break;
+  }
+  pthread_mutex_unlock(&etagMu); return ok;
+}
+static void etag_put(const char *url, const char *etag, const unsigned char *body, size_t len) {
+  if (!url || !etag || !*etag || !body || !len || len > ETAG_MAX_BODY) return;
+  unsigned char *cp = malloc(len + 1); if (!cp) return;
+  char *uc = strdup(url); if (!uc) { free(cp); return; }
+  memcpy(cp, body, len); cp[len] = 0;
+  pthread_mutex_lock(&etagMu);
+  int slot = -1; unsigned best = ~0u;
+  for (int i = 0; i < ETAG_SLOTS; i++) {
+    if (etagC[i].url && !strcmp(etagC[i].url, url)) { slot = i; break; }
+    if (!etagC[i].url) { slot = i; break; }
+    if (etagC[i].tick < best) { best = etagC[i].tick; slot = i; }
+  }
+  free(etagC[slot].url); free(etagC[slot].body);
+  etagC[slot].url = uc; snprintf(etagC[slot].etag, sizeof etagC[slot].etag, "%s", etag);
+  etagC[slot].body = cp; etagC[slot].len = len; etagC[slot].tick = ++etagTick;
+  pthread_mutex_unlock(&etagMu);
+}
+static size_t on_common_header(char *p, size_t s, size_t n, void *ud) { /* captures Retry-After and ETag */
+  Req *r = ud; size_t len = s * n; char h[256]; size_t k = len < sizeof h - 1 ? len : sizeof h - 1; memcpy(h, p, k); h[k] = 0;
+  if (!strncmp(h, "HTTP/", 5)) { r->etag[0] = 0; }
+  else if (!strncasecmp(h, "retry-after:", 12)) { long sec = atol(h + 12); if (sec > 0 && sec <= 120) r->retryAfterMs = sec * 1000; }
+  else if (!strncasecmp(h, "etag:", 5)) {
+    char *v = h + 5; while (*v == ' ' || *v == '\t') v++;
+    size_t vl = strlen(v); while (vl > 0 && (v[vl - 1] == '\r' || v[vl - 1] == '\n' || v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+    if (vl > 0 && vl < sizeof r->etag) { memcpy(r->etag, v, vl); r->etag[vl] = 0; }
+  }
   return len;
 }
 static size_t on_size_data(char *p, size_t s, size_t n, void *ud) { (void)p; (void)s; (void)n; (void)ud; return 0; } /* never the body: a 200 would be the whole film */
@@ -183,10 +235,14 @@ static CURL *thread_handle(int *keep) {
   CURL *c = *keep && tlsCurl ? tlsCurl : f_easy_init(); if (!c) return NULL;
   if (*keep) { if (c == tlsCurl) f_easy_reset(c); else { tlsCurl = c; pthread_once(&tlsOnce, tls_key); pthread_setspecific(tlsKey, c); } }
 #endif
-  f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); f_easy_setopt(c, CURLOPT_MAXCONNECTS, 6L); if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH); return c; }
+  f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); f_easy_setopt(c, CURLOPT_MAXCONNECTS, 6L);
+#ifdef CURL_HTTP_VERSION_2TLS
+  f_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+#endif
+  if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH); return c; }
 static void thread_handle_done(CURL *c, int keep) { if (!keep) { f_easy_cleanup(c); return; } f_easy_setopt(c, CURLOPT_HTTPHEADER, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_POSTFIELDS, (char *)NULL); } /* (the lists and the body it pointed at go with the request) */
-static void perform(Req *r) {
-  int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return; }
+static CURLcode perform_once(Req *r) {
+  int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return CURLE_FAILED_INIT; }
   struct curl_slist *hs = NULL;
   f_easy_setopt(c, CURLOPT_URL, r->url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, r); struct curl_slist *pin = ts_pin(c, r->url);
   f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); /* (10: as the official Android app) */
@@ -194,17 +250,48 @@ static void perform(Req *r) {
   f_easy_setopt(c, CURLOPT_USERAGENT, ua()); if (!r->size) f_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
   if (r->size) { f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L); f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header); f_easy_setopt(c, CURLOPT_HEADERDATA, r); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_size_data); hs = f_slist_append(hs, "Range: bytes=0-0"); }
+  else { f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_common_header); f_easy_setopt(c, CURLOPT_HEADERDATA, r); }
   /* one header per line; one the caller names (User-Agent...) replaces curl's own */
   for (char *h = r->hdr, *nl; h && *h; h = nl ? nl + 1 : NULL) { nl = strchr(h, '\n'); if (nl) *nl = 0; if (*h) hs = f_slist_append(hs, h); if (nl) *nl = '\n'; }
+  int canEtag = !r->post && !r->method && !r->size && (!r->hdr || (!strstr(r->hdr, "If-None-Match") && !strstr(r->hdr, "Range")));
+  if (canEtag) { char et[128]; if (etag_find_hdr(r->url, et, sizeof et)) { char inm[160]; snprintf(inm, sizeof inm, "If-None-Match: %s", et); hs = f_slist_append(hs, inm); } }
   if (r->post) { if (r->ctype) { if (*r->ctype) { char ct[160]; snprintf(ct, sizeof ct, "Content-Type: %s", r->ctype); hs = f_slist_append(hs, ct); } } else if (!r->postLen) hs = f_slist_append(hs, "Content-Type: application/json");
     f_easy_setopt(c, CURLOPT_POSTFIELDS, r->post); f_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)(r->postLen ? r->postLen : strlen(r->post))); }
   if (r->method) f_easy_setopt(c, CURLOPT_CUSTOMREQUEST, r->method);
   if (hs) f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
   CURLcode rc = f_easy_perform(c);
   long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  if (rc == CURLE_OK && code == 304 && canEtag) {
+    unsigned char *cb = NULL; size_t cl = 0;
+    if (etag_take_body(r->url, &cb, &cl)) { free(r->body); r->body = cb; r->len = cl; r->cap = cl + 1; code = 200; }
+  } else if (rc == CURLE_OK && code == 200 && canEtag && r->etag[0] && r->body && r->len > 0) {
+    etag_put(r->url, r->etag, r->body, r->len);
+  }
   r->status = rc == CURLE_OK ? (int)code : 0; log_fail(rc, r->url);
   if (r->size) { char t[32]; int k = snprintf(t, sizeof t, "%.0f", r->total > 0 ? r->total : 0); free(r->body); r->body = (unsigned char *)strdup(t); r->len = (size_t)k; r->status = (int)code; } /* the server's answer even without a size (a 404 says why a film will not play); 0 = no answer */
-  thread_handle_done(c, keep); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin);
+  thread_handle_done(c, keep); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin); return rc;
+}
+static int transient_rc(CURLcode rc) { /* (the way there, not the server's no: tried once more) */
+  switch (rc) {
+    case CURLE_COULDNT_RESOLVE_HOST: case CURLE_COULDNT_CONNECT: case CURLE_OPERATION_TIMEDOUT:
+    case CURLE_SEND_ERROR: case CURLE_RECV_ERROR: case CURLE_GOT_NOTHING: case CURLE_PARTIAL_FILE:
+    case CURLE_SSL_CONNECT_ERROR: case CURLE_HTTP2: return 1;
+    default: return 0; } }
+static int transient_http(long code) { return code == 429 || code == 500 || code == 502 || code == 503 || code == 504; }
+static void perform_reset(Req *r) { free(r->body); r->body = NULL; r->len = r->cap = 0; r->status = 0; r->total = 0; r->oom = 0; r->retryAfterMs = 0; r->etag[0] = 0; }
+static void perform(Req *r) {
+  for (int attempt = 0; ; attempt++) {
+    CURLcode rc = perform_once(r);
+    if (r->oom || r->cancelled) break;
+    int again = 0;
+    if (r->canRetry && attempt < 2) { if (rc != CURLE_OK) again = transient_rc(rc); else again = transient_http(r->status); }
+    if (!again) break;
+    long waitMs = r->retryAfterMs > 0 ? r->retryAfterMs : (350L << attempt); /* (350 ms, then 700; a Retry-After wins) */
+    if (waitMs > 5000) waitMs = 5000; waitMs += (long)((unsigned)(uintptr_t)r % 120); /* (a little jitter: devices waking together not in one line) */
+    struct timespec ts = { waitMs / 1000, (waitMs % 1000) * 1000000L }; nanosleep(&ts, NULL);
+    r->tries = attempt + 1; perform_reset(r);
+  }
+  if (r->oom) { free(r->body); r->body = NULL; r->len = r->cap = 0; r->status = 0; } /* (no room: the caller hears no answer, never a cut body) */
 }
 static void parse_body(Req *r) {
   if (r->body && r->len > 1 && r->len < 16u * 1024 * 1024 && r->status >= 200 && r->status < 300) { const unsigned char *b = r->body; if (b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf) b += 3; /* (a UTF-8 byte-order mark, as some scrapers send: the browser drops it) */ while (*b == ' ' || *b == '\n' || *b == '\r' || *b == '\t') b++; if (*b == '{' || *b == '[') r->json = cJSON_ParseWithLength((const char *)r->body, r->len); }
@@ -298,10 +385,11 @@ static void push_req(Req *r) { /* under mu */
 }
 /* one that is waited on as the user types (search suggestions): ahead of everything queued */
 unsigned net_get_first(const char *url, NetCb cb, void *ud) {
-  Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->cb = cb; r->ud = ud;
+  Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->cb = cb; r->ud = ud; r->canRetry = 1;
   pthread_mutex_lock(&mu); r->id = nextId++; r->next = queue; queue = r; if (!queueTail) queueTail = r; npending++; pthread_cond_signal(&cv); pthread_mutex_unlock(&mu); return r->id; }
 static unsigned enqueue_x(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs, int size, NetCb cb, void *ud) {
   Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->hdr = hdr ? strdup(hdr) : NULL; r->post = post ? strdup(post) : NULL; r->ctype = ctype ? strdup(ctype) : NULL; r->cb = cb; r->ud = ud; r->timeoutMs = timeoutMs; r->size = size;
+  r->canRetry = post == NULL; /* (a GET: asking again changes nothing; a POST may do something, so never) */
   pthread_mutex_lock(&mu);
   r->id = nextId++; push_req(r); npending++;
   pthread_mutex_unlock(&mu);
