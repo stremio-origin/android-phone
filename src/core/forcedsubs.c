@@ -68,6 +68,7 @@ static int named(const char *name, int strict) {
     "forzado", "forzada", "forzados", "forzadas", "forzato", "forzata", "forzati", "forzate", "forcado", "forcada", "forcados", "forcadas",
     "erzwungen", "erzwungene", "geforceerd", "geforceerde", "wymuszony", "wymuszona", "wymuszone", "wymuszonych", "pakotettu", "pakotetut",
     "tvungen", "tvungne", "zorunlu", "fortat", "fortate", "fortati", "vynucene", "kenyszeritett",
+    "idegen nyelvu", "idegen reszek", "idegen beszed", "csak idegen", "kotelezo",
     "форсированный", "форсированная", "форсированные", "принудительные", "примусові", "إجباري", "اجباري", "إجبارية", "اجبارية",
     "foreign only", "foreign parts", "foreign dialogue", "foreign dialog", "signs and songs", "signs songs", NULL };
   for (int i = 0; WORDS[i]; i++) if (has(s, WORDS[i])) return 1;

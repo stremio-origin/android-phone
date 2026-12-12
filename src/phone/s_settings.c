@@ -629,7 +629,7 @@ static float page_body(int pg, float y, const char **titleOut) { const char *tit
       break; }
     case P_SUBS: title = T("Subtitles"); y = sub_preview(y); grp(y, 11);
       ch_row(y, T("Default subtitles"), NULL, "subsLang", LANGS, N(LANGS), ""); y += RH;
-      { static const Opt SM[] = { { "all", "All subtitles" }, { "forced", "Forced only" } }; ch_row(y, T("Subtitle preference"), NULL, "subsMode", SM, N(SM), "all"); y += RH; } /* (PR #50, from LG: a forced track only, the lines in another language and the signs) */
+      { static const Opt SM[] = { { "smart", "Smart (Forced on matching audio)" }, { "all", "All subtitles" }, { "forced", "Forced only" } }; ch_row(y, T("Subtitle preference"), T("Smart: forced on matching audio, full otherwise"), "subsMode", SM, N(SM), "smart"); y += RH; }
       ch_row(y, T("Size"), NULL, "subtitleSize", SIZES, N(SIZES), "2"); y += RH;
       { static Opt FL[SUBF_N], FA[SUBF_N]; static const char *const NV[SUBF_N] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }; /* the subtitle fonts (Latin, Arabic): ten each and the default */
         for (int i = 0; i < SUBF_N; i++) { FL[i].v = FA[i].v = NV[i]; FL[i].lb = i ? SUBF_LAT[i] : T("Default"); FA[i].lb = i ? SUBF_AR[i] : T("Default"); }
