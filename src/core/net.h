@@ -52,6 +52,13 @@ typedef void (*NetHdrSink)(const char *line, void *ud);
 int      net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec);
 int      net_pipe_sync_ct(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec, long connectMs); /* connectMs: its own connect time */
 
+/* Kept-alive streaming handle (worker threads only): reuses TCP/TLS + shared DNS/TLS cache + shared redirect cache */
+typedef struct NetPipe NetPipe;
+NetPipe *net_pipe_new(void);
+void     net_pipe_free(NetPipe *p);
+void     net_pipe_fresh(NetPipe *p); /* force a fresh TCP/TLS connection on the next net_pipe_run() */
+int      net_pipe_run(NetPipe *p, const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec, long connectMs);
+
 /* Ranged reads on one kept-alive connection (worker threads only: it blocks). net_range_get reads
    [start, start+len) into *out (malloc'd, *got bytes; a short read returns what came) and the file's
    total size (-1 unknown). Returns NR_OK or why it failed. */
