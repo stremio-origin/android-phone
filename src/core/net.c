@@ -76,9 +76,11 @@ typedef struct Req {
   int status; unsigned char *body; size_t len, cap; int cancelled, done;
   int size; double total;  /* net_size: only the headers are read */
   int file;                /* net_file: url is a local path */
+  int canRetry, tries, oom; long retryAfterMs; char etag[128]; /* a GET that failed on the way (not the server's no): tried again, a little later; oom: the body could not grow; etag: captured ETag for 304 conditional GET */
   double startMs;          /* when a worker took it (monotonic ms): net_running_ms */
   struct Req *next;
 } Req;
+#define NET_MAX_BODY (16u * 1024 * 1024) /* a catalog or a title page; a runaway answer is not kept (the TV has 1 GB) */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static Req *queue, *queueTail, *slowQ, *slowTail, *finished, *inflight[11], *fqueue, *fqueueTail;
@@ -93,7 +95,8 @@ static unsigned nextId = 1; static int npending;
 static size_t on_data(char *p, size_t s, size_t n, void *ud) {
   Req *r = ud; size_t add = s * n;
   if (r->cancelled) return 0;
-  if (r->len + add + 1 > r->cap) { r->cap = (r->len + add + 1) * 2; r->body = realloc(r->body, r->cap); }
+  if (add > NET_MAX_BODY || r->len + add + 1 > NET_MAX_BODY) { r->oom = 1; return 0; } /* (an answer bigger than a title page: stopped, not the whole TV's memory) */
+  if (r->len + add + 1 > r->cap) { size_t cap = (r->len + add + 1) * 2; if (cap > NET_MAX_BODY) cap = NET_MAX_BODY; unsigned char *b = realloc(r->body, cap); if (!b) { r->oom = 1; return 0; } r->body = b; r->cap = cap; }
   memcpy(r->body + r->len, p, add); r->len += add; r->body[r->len] = 0; return add;
 }
 /* net_size: "Content-Range: bytes 0-0/<total>" (a 200 instead: its Content-Length); each redirect starts over */
@@ -102,62 +105,162 @@ static size_t on_header(char *p, size_t s, size_t n, void *ud) {
   if (!strncmp(h, "HTTP/", 5)) { r->total = 0; r->status = atoi(strchr(h, ' ') ? strchr(h, ' ') + 1 : "0"); }
   else if (!strncasecmp(h, "content-range:", 14)) { char *sl = strrchr(h, '/'); if (sl) r->total = atof(sl + 1); }
   else if (!strncasecmp(h, "content-length:", 15) && r->status == 200) r->total = atof(h + 15);
+  else if (!strncasecmp(h, "retry-after:", 12)) { long s = atol(h + 12); if (s > 0 && s <= 120) r->retryAfterMs = s * 1000; } /* (a server asking for a moment: one wait, not a hammering) */
+  return len;
+}
+/* ---- ETag conditional GET cache (48-entry LRU, up to 512 KB per body) ----------------------- */
+#define ETAG_SLOTS 128
+#define ETAG_MAX_BODY (512u * 1024)
+static pthread_mutex_t etagMu = PTHREAD_MUTEX_INITIALIZER;
+static struct { char *url; char etag[128]; unsigned char *body; size_t len; unsigned tick; } etagC[ETAG_SLOTS];
+static unsigned etagTick;
+static int etag_find_hdr(const char *url, char *out, size_t cap) {
+  int ok = 0; pthread_mutex_lock(&etagMu);
+  for (int i = 0; i < ETAG_SLOTS; i++) if (etagC[i].url && !strcmp(etagC[i].url, url)) { snprintf(out, cap, "%s", etagC[i].etag); etagC[i].tick = ++etagTick; ok = 1; break; }
+  pthread_mutex_unlock(&etagMu); return ok;
+}
+static int etag_take_body(const char *url, unsigned char **body, size_t *len) {
+  int ok = 0; pthread_mutex_lock(&etagMu);
+  for (int i = 0; i < ETAG_SLOTS; i++) if (etagC[i].url && !strcmp(etagC[i].url, url) && etagC[i].body) {
+    unsigned char *cp = malloc(etagC[i].len + 1);
+    if (cp) { memcpy(cp, etagC[i].body, etagC[i].len); cp[etagC[i].len] = 0; *body = cp; *len = etagC[i].len; etagC[i].tick = ++etagTick; ok = 1; }
+    break;
+  }
+  pthread_mutex_unlock(&etagMu); return ok;
+}
+static void etag_put(const char *url, const char *etag, const unsigned char *body, size_t len) {
+  if (!url || !etag || !*etag || !body || !len || len > ETAG_MAX_BODY) return;
+  unsigned char *cp = malloc(len + 1); if (!cp) return;
+  char *uc = strdup(url); if (!uc) { free(cp); return; }
+  memcpy(cp, body, len); cp[len] = 0;
+  pthread_mutex_lock(&etagMu);
+  int slot = -1; unsigned best = ~0u;
+  for (int i = 0; i < ETAG_SLOTS; i++) {
+    if (etagC[i].url && !strcmp(etagC[i].url, url)) { slot = i; break; }
+    if (!etagC[i].url) { slot = i; break; }
+    if (etagC[i].tick < best) { best = etagC[i].tick; slot = i; }
+  }
+  free(etagC[slot].url); free(etagC[slot].body);
+  etagC[slot].url = uc; snprintf(etagC[slot].etag, sizeof etagC[slot].etag, "%s", etag);
+  etagC[slot].body = cp; etagC[slot].len = len; etagC[slot].tick = ++etagTick;
+  pthread_mutex_unlock(&etagMu);
+}
+static size_t on_common_header(char *p, size_t s, size_t n, void *ud) { /* captures Retry-After and ETag */
+  Req *r = ud; size_t len = s * n; char h[256]; size_t k = len < sizeof h - 1 ? len : sizeof h - 1; memcpy(h, p, k); h[k] = 0;
+  if (!strncmp(h, "HTTP/", 5)) { r->etag[0] = 0; }
+  else if (!strncasecmp(h, "retry-after:", 12)) { long sec = atol(h + 12); if (sec > 0 && sec <= 120) r->retryAfterMs = sec * 1000; }
+  else if (!strncasecmp(h, "etag:", 5)) {
+    char *v = h + 5; while (*v == ' ' || *v == '\t') v++;
+    size_t vl = strlen(v); while (vl > 0 && (v[vl - 1] == '\r' || v[vl - 1] == '\n' || v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+    if (vl > 0 && vl < sizeof r->etag) { memcpy(r->etag, v, vl); r->etag[vl] = 0; }
+  }
   return len;
 }
 static size_t on_size_data(char *p, size_t s, size_t n, void *ud) { (void)p; (void)s; (void)n; (void)ud; return 0; } /* never the body: a 200 would be the whole film */
-/* Tailscale names (*.ts.net) from inside webOS's app jail: its /etc has no hosts or resolv.conf, so a name only the
-   TV's hosts file or Tailscale's resolver knows can't be found here (a self-hosted addon on a tailnet answered
-   nothing, though the TV itself reaches it). Such a name is asked of Tailscale's own resolver (100.100.100.100, served
-   by Tailscale on the TV) and the answer pinned for libcurl (CURLOPT_RESOLVE: the name stays, so the certificate still
-   matches); any other name resolves as before. No Tailscale on the TV: the question goes unanswered, nothing changes */
+/* Tailscale names (*.ts.net) and home-network names (*.local, a single label) from inside webOS's app jail:
+   its /etc has no hosts or resolv.conf, so a name only the TV's hosts file, a Tailscale resolver or the LAN's mDNS /
+   LLMNR responder knows can't be found here (a self-hosted addon on a home network or tailnet answered nothing,
+   though the TV itself reaches it). Names are asked of those resolvers and the answer pinned for libcurl
+   (CURLOPT_RESOLVE: the name stays, so the certificate still matches); any other name resolves as before. No such
+   resolver on the device: the question goes unanswered, nothing changes. Home-network addresses (private LAN ranges,
+   loopback, link-local, a local name) also skip certificate verification: NAS and media servers commonly carry a
+   self-signed certificate. Never done for an internet host. */
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <unistd.h>
 static int ts_name(const char *h) { size_t n = strlen(h); return n > 7 && !strcasecmp(h + n - 7, ".ts.net"); }
+static int lan_name(const char *h) { /* a name only the home network knows (.local, .lan, a single label) */
+  size_t n = strlen(h); if (!n) return 0;
+  if (n > 6 && !strcasecmp(h + n - 6, ".local")) return 1;
+  if (!strchr(h, '.')) return 1;
+  static const char *const S[] = { ".lan", ".home", ".internal", ".home.arpa", ".localdomain", NULL };
+  for (int i = 0; S[i]; i++) { size_t l = strlen(S[i]); if (n > l && !strcasecmp(h + n - l, S[i])) return 1; }
+  return 0;
+}
+static int host_ip(const char *h) { struct in_addr a; struct in6_addr a6; return inet_pton(AF_INET, h, &a) == 1 || inet_pton(AF_INET6, h, &a6) == 1; }
+static int host_local(const char *h) { /* this device or the home/tailnet network */
+  if (!h || !*h) return 0; char t[128]; size_t n = strlen(h);
+  if (n >= 2 && h[0] == '[' && h[n - 1] == ']') { if (n - 2 >= sizeof t) return 0; memcpy(t, h + 1, n - 2); t[n - 2] = 0; h = t; }
+  struct in_addr a; if (inet_pton(AF_INET, h, &a) == 1) { unsigned ip = ntohl(a.s_addr);
+    return (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8 || (ip >> 16) == 0xA9FE || (ip >> 24) == 127 || (ip >> 22) == 0x191 || ip == 0; }
+  struct in6_addr a6; if (inet_pton(AF_INET6, h, &a6) == 1) return !strcmp(h, "::") || !strcmp(h, "::1") || (a6.s6_addr[0] == 0xfe && (a6.s6_addr[1] & 0xc0) == 0x80) || (a6.s6_addr[0] & 0xfe) == 0xfc;
+  return !strcasecmp(h, "localhost") || lan_name(h); }
 static int url_host(const char *url, char *host, size_t cap, int *port) { /* scheme://[user@]host[:port]/... */
   const char *p = strstr(url, "://"); if (!p) return 0; int https = !strncasecmp(url, "https", 5); p += 3;
   const char *end = p + strcspn(p, "/?#"), *at = memchr(p, '@', (size_t)(end - p)); if (at) p = at + 1;
+  if (*p == '[') { const char *br = memchr(p, ']', (size_t)(end - p)); if (!br) return 0; size_t hl = (size_t)(br - p + 1); if (hl >= cap) return 0;
+    memcpy(host, p, hl); host[hl] = 0; *port = (br + 1 < end && br[1] == ':') ? atoi(br + 2) : https ? 443 : 80; return 1; }
   const char *col = memchr(p, ':', (size_t)(end - p)); size_t hl = (size_t)((col ? col : end) - p); if (!hl || hl >= cap) return 0;
   memcpy(host, p, hl); host[hl] = 0; *port = col ? atoi(col + 1) : https ? 443 : 80; return 1;
 }
-static int dns_a(const char *host, char *ip, size_t cap, int *ttl) { /* one A question, UDP, 1.5 s */
-  unsigned char q[300]; size_t k = 0; unsigned id = (unsigned)SDL_GetTicks() & 0xffff;
-  q[k++] = id >> 8; q[k++] = id & 255; q[k++] = 1; q[k++] = 0; q[k++] = 0; q[k++] = 1; for (int i = 0; i < 6; i++) q[k++] = 0; /* recursion desired, one question */
-  for (const char *l = host; *l; ) { const char *d = strchr(l, '.'); size_t n = d ? (size_t)(d - l) : strlen(l); if (!n || n > 63 || k + n + 6 > sizeof q) return 0; q[k++] = (unsigned char)n; memcpy(q + k, l, n); k += n; l += n; if (*l == '.') l++; }
-  q[k++] = 0; q[k++] = 0; q[k++] = 1; q[k++] = 0; q[k++] = 1;
-  int s = socket(AF_INET, SOCK_DGRAM, 0); if (s < 0) return 0;
-  struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(53); inet_pton(AF_INET, "100.100.100.100", &a.sin_addr);
-  { const char *t = getenv("SB_TS_DNS"); char ta[64]; int tp = 53; if (t && sscanf(t, "%63[^:]:%d", ta, &tp) >= 1) { inet_pton(AF_INET, ta, &a.sin_addr); a.sin_port = htons((unsigned short)tp); } } /* SB_TS_DNS=127.0.0.1:5353: development, another resolver */
-  unsigned char r[1500]; ssize_t got = -1;
-  if (sendto(s, q, k, 0, (struct sockaddr *)&a, sizeof a) == (ssize_t)k) { struct pollfd pf = { s, POLLIN, 0 }; if (poll(&pf, 1, 1500) == 1) got = recv(s, r, sizeof r, 0); }
-  close(s); if (got < 12 || r[0] != q[0] || r[1] != q[1] || (r[3] & 15)) return 0;
+int net_is_lan_url(const char *url) { char host[256]; int port; return url && url_host(url, host, sizeof host, &port) && host_local(host); }
+static size_t dns_question(const char *host, unsigned char *q, size_t cap, unsigned id, unsigned qclass) { /* one A question */
+  size_t k = 0; if (cap < 300) return 0;
+  q[k++] = (unsigned char)(id >> 8); q[k++] = (unsigned char)id; q[k++] = 1; q[k++] = 0; q[k++] = 0; q[k++] = 0; q[k++] = 0; q[k++] = 1; for (int i = 0; i < 6; i++) q[k++] = 0;
+  for (const char *l = host; *l; ) { const char *d = strchr(l, '.'); size_t n = d ? (size_t)(d - l) : strlen(l); if (!n || n > 63 || k + n + 6 > cap) return 0; q[k++] = (unsigned char)n; memcpy(q + k, l, n); k += n; l += n; if (*l == '.') l++; }
+  q[k++] = 0; q[k++] = 0; q[k++] = 1; q[k++] = (unsigned char)(qclass >> 8); q[k++] = (unsigned char)qclass; return k;
+}
+static int dns_parse_a(const unsigned char *q, const unsigned char *r, ssize_t got, char *ip, size_t cap, int *ttl) { /* the first A record */
+  if (got < 12 || ((r[0] != q[0] || r[1] != q[1]) && (r[0] | r[1])) || (r[3] & 15)) return 0; /* (an mDNS answer may carry id 0) */
   int an = r[6] << 8 | r[7]; size_t o = 12;
   while (o < (size_t)got && r[o]) { if ((r[o] & 0xc0) == 0xc0) { o++; break; } o += (size_t)r[o] + 1; } o += 5; /* the question back */
   for (int i = 0; i < an && o + 10 < (size_t)got; i++) {
     if ((r[o] & 0xc0) == 0xc0) o += 2; else { while (o < (size_t)got && r[o]) o += (size_t)r[o] + 1; o++; }
     if (o + 10 > (size_t)got) break; int type = r[o] << 8 | r[o + 1]; int t = (int)((unsigned)r[o + 4] << 24 | (unsigned)r[o + 5] << 16 | (unsigned)r[o + 6] << 8 | r[o + 7]); int rl = r[o + 8] << 8 | r[o + 9]; o += 10;
-    if (type == 1 && rl == 4 && o + 4 <= (size_t)got) { snprintf(ip, cap, "%u.%u.%u.%u", r[o], r[o + 1], r[o + 2], r[o + 3]); *ttl = t; return 1; }
+    if (type == 1 && rl == 4 && o + 4 <= (size_t)got) { snprintf(ip, cap, "%u.%u.%u.%u", r[o], r[o + 1], r[o + 2], r[o + 3]); if (ttl) *ttl = t; return 1; }
     o += (size_t)rl; }
   return 0;
 }
+static int dns_a(const char *host, char *ip, size_t cap, int *ttl) { /* Tailscale's resolver: one A question, 1.5 s */
+  unsigned char q[300], r[1500]; int id = (int)SDL_GetTicks() & 0xffff; size_t k = dns_question(host, q, sizeof q, (unsigned)id, 1); if (!k) return 0;
+  int s = socket(AF_INET, SOCK_DGRAM, 0); if (s < 0) return 0;
+  struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(53); inet_pton(AF_INET, "100.100.100.100", &a.sin_addr);
+  { const char *t = getenv("SB_TS_DNS"); char ta[64]; int tp = 53; if (t && sscanf(t, "%63[^:]:%d", ta, &tp) >= 1) { inet_pton(AF_INET, ta, &a.sin_addr); a.sin_port = htons((unsigned short)tp); } } /* SB_TS_DNS=127.0.0.1:5353: development, another resolver */
+  ssize_t got = -1;
+  if (sendto(s, q, k, 0, (struct sockaddr *)&a, sizeof a) == (ssize_t)k) { struct pollfd pf = { s, POLLIN, 0 }; if (poll(&pf, 1, 1500) == 1) got = recv(s, r, sizeof r, 0); }
+  close(s); return dns_parse_a(q, r, got, ip, cap, ttl);
+}
+static int mdns_a(const char *host, char *ip, size_t cap, int *ttl) { /* mDNS for .local, LLMNR for a single-label name */
+  unsigned char q[300], r[1500]; size_t n = strlen(host); int md = n > 6 && !strcasecmp(host + n - 6, ".local");
+  int id = ((int)SDL_GetTicks() ^ (int)(uintptr_t)&q) & 0xffff;
+  size_t k = dns_question(host, q, sizeof q, (unsigned)id, md ? 0x8001 : 1); if (!k) return 0; /* (QU: the answer comes to the port that asked) */
+  int s = socket(AF_INET, SOCK_DGRAM, 0), ok = 0; if (s < 0) return 0;
+  struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(md ? 5353 : 5355); inet_pton(AF_INET, md ? "224.0.0.251" : "224.0.0.252", &a.sin_addr);
+  if (sendto(s, q, k, 0, (struct sockaddr *)&a, sizeof a) == (ssize_t)k) {
+    struct pollfd pf = { s, POLLIN, 0 };
+    for (int ask = 0; ask < 2 && !ok; ask++) { int pr = poll(&pf, 1, 700); if (pr <= 0) break; ssize_t got = recv(s, r, sizeof r, 0); if (got > 0 && dns_parse_a(q, r, got, ip, cap, ttl)) ok = 1; else if (ask == 0) sendto(s, q, k, 0, (struct sockaddr *)&a, sizeof a); }
+  }
+  close(s); return ok;
+}
+static int hosts_a(const char *host, char *ip, size_t cap) { /* the device's hosts file, when the jail can read one */
+  static const char *const F[] = { "/etc/hosts", "/system/etc/hosts", NULL };
+  for (int i = 0; F[i]; i++) { FILE *f = fopen(F[i], "r"); if (!f) continue; char line[512]; int hit = 0;
+    while (!hit && fgets(line, sizeof line, f)) { char *hh = strchr(line, '#'); if (hh) *hh = 0; char *save = NULL, *a = strtok_r(line, " \t\r\n", &save); if (!a) continue; struct in_addr ia; if (inet_pton(AF_INET, a, &ia) != 1) continue;
+      char *nm; while ((nm = strtok_r(NULL, " \t\r\n", &save))) if (!strcasecmp(nm, host)) { snprintf(ip, cap, "%s", a); hit = 1; break; } }
+    fclose(f); if (hit) return 1; }
+  return 0;
+}
 static pthread_mutex_t tsMu = PTHREAD_MUTEX_INITIALIZER;
-static struct { char host[256], ip[16]; Uint32 until; int ok; } tsCache[8]; static int tsAt;
-static struct curl_slist *ts_pin(CURL *c, const char *url) { /* (the list is freed by the caller after the request) */
-  char host[256], ip[16] = ""; int port, ttl = 60; if (!url_host(url, host, sizeof host, &port) || !ts_name(host)) return NULL;
+static struct { char host[256], ip[16]; Uint32 until; int ok; } tsCache[16]; static int tsAt;
+static struct curl_slist *host_pin(CURL *c, const char *url) { /* (the list is freed by the caller after the request) */
+  char host[256], ip[16] = ""; int port, ttl = 60; if (!url_host(url, host, sizeof host, &port)) return NULL;
+  int loc = host_local(host); f_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, loc ? 0L : 1L); f_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, loc ? 0L : 2L);
+  int ts = ts_name(host), lan = !ts && lan_name(host); if ((!ts && !lan) || host_ip(host)) return NULL;
   Uint32 now = SDL_GetTicks(); int ok = -1;
-  pthread_mutex_lock(&tsMu); for (int i = 0; i < 8; i++) if (tsCache[i].until > now && !strcasecmp(tsCache[i].host, host)) { ok = tsCache[i].ok; snprintf(ip, sizeof ip, "%s", tsCache[i].ip); } pthread_mutex_unlock(&tsMu);
-  if (ok < 0) { ok = dns_a(host, ip, sizeof ip, &ttl); if (ttl < 60) ttl = 60;
-    pthread_mutex_lock(&tsMu); int i = tsAt; tsAt = (tsAt + 1) % 8; snprintf(tsCache[i].host, sizeof tsCache[i].host, "%s", host); snprintf(tsCache[i].ip, sizeof tsCache[i].ip, "%s", ip); tsCache[i].ok = ok; tsCache[i].until = now + (Uint32)(ok ? ttl : 30) * 1000; pthread_mutex_unlock(&tsMu);
-    fprintf(stderr, ok ? "[net] a .ts.net address found through Tailscale's resolver\n" : "[net] a .ts.net address: Tailscale's resolver didn't answer (Tailscale not running on this TV?)\n"); } /* (the name and its address stay out of the logs) */
+  pthread_mutex_lock(&tsMu); for (int i = 0; i < 16; i++) if (tsCache[i].until > now && !strcasecmp(tsCache[i].host, host)) { ok = tsCache[i].ok; snprintf(ip, sizeof ip, "%s", tsCache[i].ip); } pthread_mutex_unlock(&tsMu);
+  if (ok < 0) {
+    if (ts) { ok = dns_a(host, ip, sizeof ip, &ttl); if (ttl < 60) ttl = 60; fprintf(stderr, ok ? "[net] a .ts.net address found through Tailscale's resolver\n" : "[net] a .ts.net address: Tailscale's resolver didn't answer (Tailscale not running on this TV?)\n"); }
+    else { ok = hosts_a(host, ip, sizeof ip) || mdns_a(host, ip, sizeof ip, &ttl); if (ttl < 60) ttl = 60; fprintf(stderr, ok ? "[net] a home-network name found (hosts / mDNS / LLMNR)\n" : "[net] a home-network name: no answer from hosts, mDNS or LLMNR\n"); }
+    pthread_mutex_lock(&tsMu); int i = tsAt; tsAt = (tsAt + 1) % 16; snprintf(tsCache[i].host, sizeof tsCache[i].host, "%s", host); snprintf(tsCache[i].ip, sizeof tsCache[i].ip, "%s", ip); tsCache[i].ok = ok; tsCache[i].until = now + (Uint32)(ok ? ttl : 30) * 1000; pthread_mutex_unlock(&tsMu); } /* (the name and its address stay out of the logs) */
   if (!ok) return NULL;
   char e[300]; snprintf(e, sizeof e, "%s:%d:%s", host, port, ip); struct curl_slist *l = f_slist_append(NULL, e); if (l) f_easy_setopt(c, CURLOPT_RESOLVE, l); return l;
 }
 static void log_fail(CURLcode rc, const char *url) { /* why a request failed, when it is a name that wasn't found (it said "no answer") */
-  if (rc == CURLE_OK || rc == CURLE_ABORTED_BY_CALLBACK || rc == CURLE_WRITE_ERROR) return; /* (stopped on purpose: not a failure) */ char host[256]; int port; if (!url_host(url, host, sizeof host, &port)) return; const char *hn = ts_name(host) ? "a .ts.net address" : host;
+  if (rc == CURLE_OK || rc == CURLE_ABORTED_BY_CALLBACK || rc == CURLE_WRITE_ERROR) return; /* (stopped on purpose: not a failure) */ char host[256]; int port; if (!url_host(url, host, sizeof host, &port)) return; const char *hn = ts_name(host) ? "a .ts.net address" : lan_name(host) ? "a home-network name" : host;
   if (rc == CURLE_COULDNT_RESOLVE_HOST) { fprintf(stderr, "[net] couldn't look up %s\n", hn); return; }
-  fprintf(stderr, "[net] %s: error %d (%s)\n", hn, (int)rc, f_easy_strerror ? f_easy_strerror(rc) : "?"); } /* (any other failure: its host and why, never the rest of the address) */
+  fprintf(stderr, "[net] %s: error %d\n", hn, (int)rc); } /* (any other failure: its host and why, never the rest of the address) */
 /* each thread keeps one handle for its requests (the API workers' and the pictures' alike): the connection to a host
    stays open between them, with the DNS and TLS-session caches: no DNS, TCP and TLS handshake, and no certificate list
    read again, per request (on the TV's CPU a handshake is a tenth of a second) */
@@ -183,28 +286,63 @@ static CURL *thread_handle(int *keep) {
   CURL *c = *keep && tlsCurl ? tlsCurl : f_easy_init(); if (!c) return NULL;
   if (*keep) { if (c == tlsCurl) f_easy_reset(c); else { tlsCurl = c; pthread_once(&tlsOnce, tls_key); pthread_setspecific(tlsKey, c); } }
 #endif
-  f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); f_easy_setopt(c, CURLOPT_MAXCONNECTS, 6L); if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH); return c; }
+  f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); f_easy_setopt(c, CURLOPT_MAXCONNECTS, 6L);
+#ifdef CURL_HTTP_VERSION_2TLS
+  f_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+#endif
+  if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH); return c; }
 static void thread_handle_done(CURL *c, int keep) { if (!keep) { f_easy_cleanup(c); return; } f_easy_setopt(c, CURLOPT_HTTPHEADER, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_POSTFIELDS, (char *)NULL); } /* (the lists and the body it pointed at go with the request) */
-static void perform(Req *r) {
-  int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return; }
+static CURLcode perform_once(Req *r) {
+  int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return CURLE_FAILED_INIT; }
   struct curl_slist *hs = NULL;
-  f_easy_setopt(c, CURLOPT_URL, r->url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, r); struct curl_slist *pin = ts_pin(c, r->url);
+  f_easy_setopt(c, CURLOPT_URL, r->url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, r); struct curl_slist *pin = host_pin(c, r->url);
   f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); /* (10: as the official Android app) */
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, r->timeoutMs > 20000 ? 15000L : 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, r->timeoutMs > 0 ? r->timeoutMs : 20000L); /* (a slow request, a stream addon waking a sleeping host: 15 s to connect) */
   f_easy_setopt(c, CURLOPT_USERAGENT, ua()); if (!r->size) f_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
   if (r->size) { f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L); f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header); f_easy_setopt(c, CURLOPT_HEADERDATA, r); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_size_data); hs = f_slist_append(hs, "Range: bytes=0-0"); }
+  else { f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_common_header); f_easy_setopt(c, CURLOPT_HEADERDATA, r); }
   /* one header per line; one the caller names (User-Agent...) replaces curl's own */
   for (char *h = r->hdr, *nl; h && *h; h = nl ? nl + 1 : NULL) { nl = strchr(h, '\n'); if (nl) *nl = 0; if (*h) hs = f_slist_append(hs, h); if (nl) *nl = '\n'; }
+  int canEtag = !r->post && !r->method && !r->size && (!r->hdr || (!strstr(r->hdr, "If-None-Match") && !strstr(r->hdr, "Range")));
+  if (canEtag) { char et[128]; if (etag_find_hdr(r->url, et, sizeof et)) { char inm[160]; snprintf(inm, sizeof inm, "If-None-Match: %s", et); hs = f_slist_append(hs, inm); } }
   if (r->post) { if (r->ctype) { if (*r->ctype) { char ct[160]; snprintf(ct, sizeof ct, "Content-Type: %s", r->ctype); hs = f_slist_append(hs, ct); } } else if (!r->postLen) hs = f_slist_append(hs, "Content-Type: application/json");
     f_easy_setopt(c, CURLOPT_POSTFIELDS, r->post); f_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)(r->postLen ? r->postLen : strlen(r->post))); }
   if (r->method) f_easy_setopt(c, CURLOPT_CUSTOMREQUEST, r->method);
   if (hs) f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
   CURLcode rc = f_easy_perform(c);
   long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  if (rc == CURLE_OK && code == 304 && canEtag) {
+    unsigned char *cb = NULL; size_t cl = 0;
+    if (etag_take_body(r->url, &cb, &cl)) { free(r->body); r->body = cb; r->len = cl; r->cap = cl + 1; code = 200; }
+  } else if (rc == CURLE_OK && code == 200 && canEtag && r->etag[0] && r->body && r->len > 0) {
+    etag_put(r->url, r->etag, r->body, r->len);
+  }
   r->status = rc == CURLE_OK ? (int)code : 0; log_fail(rc, r->url);
   if (r->size) { char t[32]; int k = snprintf(t, sizeof t, "%.0f", r->total > 0 ? r->total : 0); free(r->body); r->body = (unsigned char *)strdup(t); r->len = (size_t)k; r->status = (int)code; } /* the server's answer even without a size (a 404 says why a film will not play); 0 = no answer */
-  thread_handle_done(c, keep); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin);
+  thread_handle_done(c, keep); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin); return rc;
+}
+static int transient_rc(CURLcode rc) { /* (the way there, not the server's no: tried once more) */
+  switch (rc) {
+    case CURLE_COULDNT_RESOLVE_HOST: case CURLE_COULDNT_CONNECT: case CURLE_OPERATION_TIMEDOUT:
+    case CURLE_SEND_ERROR: case CURLE_RECV_ERROR: case CURLE_GOT_NOTHING: case CURLE_PARTIAL_FILE:
+    case CURLE_SSL_CONNECT_ERROR: case CURLE_HTTP2: return 1;
+    default: return 0; } }
+static int transient_http(long code) { return code == 429 || code == 500 || code == 502 || code == 503 || code == 504; }
+static void perform_reset(Req *r) { free(r->body); r->body = NULL; r->len = r->cap = 0; r->status = 0; r->total = 0; r->oom = 0; r->retryAfterMs = 0; r->etag[0] = 0; }
+static void perform(Req *r) {
+  for (int attempt = 0; ; attempt++) {
+    CURLcode rc = perform_once(r);
+    if (r->oom || r->cancelled) break;
+    int again = 0;
+    if (r->canRetry && attempt < 2) { if (rc != CURLE_OK) again = transient_rc(rc); else again = transient_http(r->status); }
+    if (!again) break;
+    long waitMs = r->retryAfterMs > 0 ? r->retryAfterMs : (350L << attempt); /* (350 ms, then 700; a Retry-After wins) */
+    if (waitMs > 5000) waitMs = 5000; waitMs += (long)((unsigned)(uintptr_t)r % 120); /* (a little jitter: devices waking together not in one line) */
+    struct timespec ts = { waitMs / 1000, (waitMs % 1000) * 1000000L }; nanosleep(&ts, NULL);
+    r->tries = attempt + 1; perform_reset(r);
+  }
+  if (r->oom) { free(r->body); r->body = NULL; r->len = r->cap = 0; r->status = 0; } /* (no room: the caller hears no answer, never a cut body) */
 }
 static void parse_body(Req *r) {
   if (r->body && r->len > 1 && r->len < 16u * 1024 * 1024 && r->status >= 200 && r->status < 300) { const unsigned char *b = r->body; if (b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf) b += 3; /* (a UTF-8 byte-order mark, as some scrapers send: the browser drops it) */ while (*b == ' ' || *b == '\n' || *b == '\r' || *b == '\t') b++; if (*b == '{' || *b == '[') r->json = cJSON_ParseWithLength((const char *)r->body, r->len); }
@@ -298,10 +436,11 @@ static void push_req(Req *r) { /* under mu */
 }
 /* one that is waited on as the user types (search suggestions): ahead of everything queued */
 unsigned net_get_first(const char *url, NetCb cb, void *ud) {
-  Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->cb = cb; r->ud = ud;
+  Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->cb = cb; r->ud = ud; r->canRetry = 1;
   pthread_mutex_lock(&mu); r->id = nextId++; r->next = queue; queue = r; if (!queueTail) queueTail = r; npending++; pthread_cond_signal(&cv); pthread_mutex_unlock(&mu); return r->id; }
 static unsigned enqueue_x(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs, int size, NetCb cb, void *ud) {
   Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->hdr = hdr ? strdup(hdr) : NULL; r->post = post ? strdup(post) : NULL; r->ctype = ctype ? strdup(ctype) : NULL; r->cb = cb; r->ud = ud; r->timeoutMs = timeoutMs; r->size = size;
+  r->canRetry = post == NULL; /* (a GET: asking again changes nothing; a POST may do something, so never) */
   pthread_mutex_lock(&mu);
   r->id = nextId++; push_req(r); npending++;
   pthread_mutex_unlock(&mu);
@@ -381,7 +520,7 @@ unsigned char *net_fetch_sync_hdr(const char *url, const char *hdr, size_t *len,
   Req r; memset(&r, 0, sizeof r); r.url = (char *)url;
   int keep; CURL *c = thread_handle(&keep); if (!c) { *status = 0; *len = 0; return NULL; }
   struct curl_slist *hs = hdr ? f_slist_append(NULL, hdr) : NULL; if (hs) f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
-  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &r); struct curl_slist *pin = ts_pin(c, url);
+  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &r); struct curl_slist *pin = host_pin(c, url);
   f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs);
   f_easy_setopt(c, CURLOPT_USERAGENT, ua()); f_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
@@ -401,13 +540,13 @@ int net_post_sync(const char *url, const char *const *headers, const void *body,
   if (!f_easy_init) return 0; CURL *c = f_easy_init(); if (!c) return 0;
   struct curl_slist *hs = NULL; for (int i = 0; headers && headers[i]; i++) hs = f_slist_append(hs, headers[i]);
   Req r; memset(&r, 0, sizeof r);
-  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_POST, 1L); f_easy_setopt(c, CURLOPT_POSTFIELDS, body); f_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)len);
+  f_easy_setopt(c, CURLOPT_URL, url); struct curl_slist *pin = host_pin(c, url); f_easy_setopt(c, CURLOPT_POST, 1L); f_easy_setopt(c, CURLOPT_POSTFIELDS, body); f_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)len);
   if (hs) f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &r); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 6000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs); f_easy_setopt(c, CURLOPT_USERAGENT, ua());
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
   CURLcode rc = f_easy_perform(c); long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-  f_easy_cleanup(c); if (hs) f_slist_free_all(hs); free(r.body);
+  f_easy_cleanup(c); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin); free(r.body);
   return rc == CURLE_OK ? (int)code : 0;
 }
 
@@ -419,9 +558,9 @@ int net_stream_sync(const char *url, int timeoutMs, NetSink sink, void *ud) {
   if (!f_easy_init && !resolve()) return 0;
   CURL *c = f_easy_init(); if (!c) return 0;
   StreamCtx x = { sink, ud, 0 };
-  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, stream_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &x); struct curl_slist *pin = ts_pin(c, url);
+  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, stream_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &x); struct curl_slist *pin = host_pin(c, url);
   f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, stream_poll); f_easy_setopt(c, CURLOPT_XFERINFODATA, &x); f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs);
   f_easy_setopt(c, CURLOPT_USERAGENT, ua()); /* no Accept-Encoding: the bytes counted are the bytes that crossed the line */
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
@@ -432,7 +571,7 @@ int net_stream_sync(const char *url, int timeoutMs, NetSink sink, void *ud) {
 
 /* ---- a GET passed through as it arrives, with the caller's headers (the stream proxy: worker threads only) ---------- */
 typedef struct { NetHdrSink hs; NetSink sink; void *ud; int stopped; } PipeCtx;
-static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) { PipeCtx *x = ud; size_t l = s * n; char line[1024]; size_t k = l < sizeof line - 1 ? l : sizeof line - 1; memcpy(line, p, k); line[k] = 0; x->hs(line, x->ud); return l; }
+static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) { PipeCtx *x = ud; size_t l = s * n; char line[4096]; size_t k = l < sizeof line - 1 ? l : sizeof line - 1; memcpy(line, p, k); line[k] = 0; x->hs(line, x->ud); return l; }
 static size_t pipe_data(char *p, size_t s, size_t n, void *ud) { PipeCtx *x = ud; if (!x->sink((const unsigned char *)p, s * n, x->ud)) { x->stopped = 1; return 0; } return s * n; }
 static int pipe_poll(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) { (void)a; (void)b; (void)c; (void)d; PipeCtx *x = ud; if (!x->sink(NULL, 0, x->ud)) { x->stopped = 1; return 1; } return 0; }
 int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) { return net_pipe_sync_ct(url, headers, head, hs, sink, ud, stallSec, 10000); }
@@ -442,11 +581,22 @@ int net_pipe_sync_ct(const char *url, const char *headers, int head, NetHdrSink 
   CURL *c = f_easy_init(); if (!c) return 0;
   PipeCtx x = { hs, sink, ud, 0 }; struct curl_slist *sl = NULL;
   char *hd = headers ? strdup(headers) : NULL; for (char *h = hd, *nl; h && *h; h = nl ? nl + 1 : NULL) { nl = strchr(h, '\n'); if (nl) *nl = 0; if (*h) sl = f_slist_append(sl, h); }
-  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_HEADERFUNCTION, pipe_hdr); f_easy_setopt(c, CURLOPT_HEADERDATA, &x); struct curl_slist *pin = ts_pin(c, url);
+  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_HEADERFUNCTION, pipe_hdr); f_easy_setopt(c, CURLOPT_HEADERDATA, &x); struct curl_slist *pin = host_pin(c, url);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, pipe_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &x);
   f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, pipe_poll); f_easy_setopt(c, CURLOPT_XFERINFODATA, &x); f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, connectMs > 0 ? connectMs : 10000L); f_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L); f_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, (long)(stallSec > 0 ? stallSec : 60));
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  f_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1); /* HTTP/1.1 TCP backpressure avoids nghttp2 RST_STREAM/GOAWAY drops on multi-GB streams and pauses */
+  f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
+#ifdef CURLOPT_TCP_KEEPIDLE
+  f_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 30L);
+#endif
+#ifdef CURLOPT_TCP_KEEPINTVL
+  f_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 10L);
+#endif
+  f_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L); f_easy_setopt(c, CURLOPT_BUFFERSIZE, 262144L);
+  if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH);
+  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, connectMs > 0 ? connectMs : 10000L);
+  if (stallSec > 0) { f_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L); f_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, (long)stallSec); }
   f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin"); /* a User-Agent among the headers replaces it */
   if (head) f_easy_setopt(c, CURLOPT_NOBODY, 1L);
   if (sl) f_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
@@ -487,10 +637,10 @@ static int range_once(NetRange *h, const char *url, long long start, long len, u
   r.isRange = start > 0; /* asked from past the start: a 200 means no Range support */
   char rg[64]; snprintf(rg, sizeof rg, "%lld-%lld", start, start + len - 1);
   CURL *c = h->c;
-  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_RANGE, rg); struct curl_slist *pin = ts_pin(c, url);
+  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_RANGE, rg); struct curl_slist *pin = host_pin(c, url);
   f_easy_setopt(c, CURLOPT_HEADERFUNCTION, range_hdr); f_easy_setopt(c, CURLOPT_HEADERDATA, &r);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, range_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &r);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 5L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs);
   f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin"); f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
@@ -547,9 +697,9 @@ int net_range_multi(NetRange *h, const char *url, const long long *st, const lon
   for (int i = 0, o = 0; i < n; i++) { o += snprintf(rg + o, 48, "%s%lld-%lld", i ? "," : "", st[i], st[i] + ln[i] - 1); want += ln[i]; }
   for (int pass = 0; pass < 2; pass++) {
     MultiCtx m; memset(&m, 0, sizeof m); m.max = want + n * 1024L + 65536; CURL *c = h->c; /* (no reset: the handle keeps its shared TLS and DNS caches) */
-    f_easy_setopt(c, CURLOPT_URL, direct ? h->eff : url); f_easy_setopt(c, CURLOPT_RANGE, rg); struct curl_slist *pin = ts_pin(c, url);
+    f_easy_setopt(c, CURLOPT_URL, direct ? h->eff : url); f_easy_setopt(c, CURLOPT_RANGE, rg); struct curl_slist *pin = host_pin(c, url);
     f_easy_setopt(c, CURLOPT_HEADERFUNCTION, multi_hdr); f_easy_setopt(c, CURLOPT_HEADERDATA, &m); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, multi_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &m);
-    f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 5L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs);
+    f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs);
     f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin"); f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
     CURLcode rc = f_easy_perform(c); if (pin) { f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_slist_free_all(pin); }
     if (httpStatus) *httpStatus = m.status;

@@ -1,7 +1,8 @@
 {
- "Subtitle preference": "Felirat-beállítás",
- "All subtitles": "Összes felirat",
- "Forced only": "Csak kényszerített",
- "Forced": "Kényszerített",
- "Forced only: just the lines in another language and the signs, from a forced track": "Csak kényszerített: csak az idegen nyelvű sorok és a képernyőn látható szövegek a kényszerített feliratsávból"
+  "Subtitle preference": "Felirat mód",
+  "Smart (Forced on matching audio)": "Okos (Forced azonos hangnál)",
+  "All subtitles": "Mindig teljes felirat",
+  "Forced only": "Csak kényszerített (Forced)",
+  "Forced": "Kényszerített",
+  "Forced only: just the lines in another language and the signs, from a forced track": "Csak kényszerített: csak az idegen nyelvű sorok és a képernyőn látható szövegek a kényszerített feliratsávból"
 }

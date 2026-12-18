@@ -247,10 +247,7 @@ static void item_focus(int i, int b) { (void)b; if (S.zone != 0 || S.idx != i) {
 static void item_act(int i, int b) { (void)b; S.zone = 0; S.idx = i; play(i); }
 static void outside_act(int a, int b) { (void)a; (void)b; streams_close(0); } /* beside the sheet: put it away */
 /* the small spinner: a quarter turn of the accent on a faint ring */
-static void spinner(float cx, float cy) {
-  gfx_ring(cx - 10, cy - 10, 20, 20, 10, 3, acc_a(0.25f)); float ph = (float)fmod(app_now() / 0.8, 1) * 6.2832f;
-  for (int i = 0; i < 7; i++) { float an = ph - 2.36f + i * 0.26f; gfx_circle(cx + cosf(an) * 8.5f, cy + sinf(an) * 8.5f, 1.5f, ACC2); }
-}
+static void spinner(float cx, float cy) { ui_spinner(cx, cy, 10); }
 static void chip_text(int i, char *lbl, size_t lc, char *cnt, size_t cc) { int g = S.chips[i]; if (g < 0) { snprintf(lbl, lc, "%s", T("All")); snprintf(cnt, cc, "%d", count()); } else { snprintf(lbl, lc, "%s", S.groups[g].name); snprintf(cnt, cc, "%d", S.groups[g].n); } }
 static void draw_chip_row(float x0, float y, int rtl) {
   float x = 0; float xs[MAXG + 1], *ws = S.chW;

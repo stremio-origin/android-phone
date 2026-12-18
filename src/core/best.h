@@ -77,6 +77,20 @@ typedef void (*BestStatusCb)(const char *text, void *ud);
 typedef void (*BestDoneCb)(const Stream *s, const BestRate *r, void *ud);
 void best_audio_for(const char *type, const char *vid, char *out, size_t cap); /* the audio language a choice for this title is made for (the show's own, the settings', else the title's own) */
 void best_set_langs(const char *audio, const char *subs); /* the user's languages: streams in them first, ones naming only others last */
+/* Preferred stream language boost & badges (returns bitmask: 1 = matches preferred audio, 2 = Dual/Multi) */
+enum { BEST_LM_PREF = 1, BEST_LM_DUAL = 2 };
+const char *best_pref_lang_code(char *out, size_t cap);
+const char *best_pref_lang_tag(char *out, size_t cap);
+int  best_lang_match(const Stream *s, char *badge, size_t cap);
+/* Quick stream metadata for smart filter chips & sorting */
+int    best_stream_res(const Stream *s);     /* 2160, 1440, 1080, 720, 480, or 0 */
+int    best_stream_cached(const Stream *s);  /* 1 if direct HTTP or cached debrid (not P2P / uncached) */
+double best_stream_mb(const Stream *s);      /* parsed file size in MB (0 if unknown) */
+/* #4 Binge Release Affinity: remember per-show release group, addon, quality & audio match */
+void   best_parse_group(const Stream *s, char *out, size_t cap);
+void   best_show_remember(const char *showId, const Stream *s);
+int    best_show_affinity(const char *showId, const Stream *s);
+void   best_set_show_ctx(const char *showId);
 void best_for_download_next(void);   /* the next best_choose is for a download: torrents by how surely they finish, not how fast they start */
 void best_cap_next(double mbps);       /* the next best_choose picks as if the line were no faster than this (downloads: a sensible size) */
 void best_limits_next(int maxRes, int hdr); /* the next choice only: no picture above maxRes (0: the device's), HDR allowed or not (-1: the device's) */

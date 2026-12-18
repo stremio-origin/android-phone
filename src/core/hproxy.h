@@ -7,6 +7,8 @@
 #include <stddef.h>
 /* the local address for url with reqHdrs / respHdrs ("Name: value" lines); 0 when the proxy cannot start (then url) */
 int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap);
+/* serves a small in-memory text manifest/blob (e.g., DASH .mpd for localized trailers) at http://127.0.0.1:<port>/b/<id>/<name> */
+int hproxy_blob(const char *name, const char *ctype, const char *body, size_t len, char *out, size_t cap);
 
 /* A file the TV plays through here so the app sees its bytes as they pass (the subtitle reader takes its subtitle
    blocks from them: no second download beside the film). A new local address each call; the tap's ud is held (ref +1)
@@ -16,6 +18,8 @@ typedef struct { void *(*open)(void *ud, long long at); void (*feed)(void *st, c
 int  hproxy_tap_url(const char *url, const HpTapOps *ops, void *ud, char *out, size_t cap); /* 0: no proxy (out = url) */
 void hproxy_tap_set(const char *localUrl, const HpTapOps *ops, void *ud); /* the tap given (or replaced) later: the address made before its ud existed */
 void hproxy_tap_off(const char *localUrl);                    /* the tap let go (its ud released); the address still relays */
+int  hproxy_last_err(const char *localUrl, int *httpStatus, int *badPage); /* last upstream failure on this relay (1 if any) */
+int  hproxy_stats(const char *localUrl, double *mbps, long long *bytes, int *resumes, int *httpSt); /* live relay throughput (Mbps), total bytes relayed, transparent mid-stream resume count, last HTTP status (1 if found) */
 
 /* A file whose only sound the TV can't decode, or whose picture is Dolby Vision profile 7, converted on this device
    (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital or as it is) and served as local HLS: /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index,

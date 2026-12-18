@@ -36,12 +36,19 @@ static void widths(void) {
       if (w > W[k].room) { over++; fprintf(stderr, "[wait] too wide for the %s (%.0f of %.0f): %s\n", W[k].where, w, W[k].room, t); } } }
   fprintf(stderr, "[wait] widths in \"%s\": %d lines, %d too wide; the widest %.0f px at the player's size: %s\n", i18n_lang(), wl_count(), over, widest, wl);
 }
-const char *xline_wait(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge) {
+static const char *xline_wait_run(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge, const char **flavor) {
   { static int checked; if (!checked && getenv("SB_WAITWIDTH")) { checked = 1; widths(); } }
   static WlHist hist; time_t tt = time(NULL); struct tm lt; localtime_r(&tt, &lt);
   WlCtx c; memset(&c, 0, sizeof c); c.step = step; c.act = act; c.binge = binge; c.plat = wl_platform(plat_device_name()); c.brand = plat_wait_brand();
   c.hour = lt.tm_hour; c.wday = lt.tm_wday; c.rnd = (unsigned)(app_now() * 1000) * 2654435761u;
-  const char *lg = i18n_lang(); int was = s->shown; const char *r = wl_slot(s, gen, app_now(), real, calm, &c, &hist, tr, !lg || !*lg || !strcmp(lg, "en"));
-  if (s->shown != was) fprintf(stderr, "[wait] line %d over \"%s\": %s\n", s->shown, real, r); /* (the words only: never an address) */
+  const char *lg = i18n_lang(); int was = s->shown, en = !lg || !*lg || !strcmp(lg, "en");
+  const char *r = flavor ? wl_slot_quiet(s, gen, app_now(), real, calm, &c, &hist, tr, en, flavor) : wl_slot(s, gen, app_now(), real, calm, &c, &hist, tr, en);
+  if (s->shown != was) fprintf(stderr, "[wait] line %d over \"%s\": %s\n", s->shown, real, flavor ? *flavor : r); /* (the words only: never an address) */
   return r;
+}
+const char *xline_wait(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge) {
+  return xline_wait_run(s, gen, real, calm, step, act, binge, NULL);
+}
+const char *xline_wait2(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge, const char **flavor) {
+  return xline_wait_run(s, gen, real, calm, step, act, binge, flavor);
 }

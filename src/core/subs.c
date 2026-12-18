@@ -104,7 +104,7 @@ int subs_parse(const char *txt, Cue **out) {
     if (arrow) { char *ls = arrow; while (ls > blk && ls[-1] != '\n') ls--; double s, e; const char *p1, *p2; const char *a = ls; while (*a == ' ') a++;
       if (tc(a, &s, &p1)) { const char *b = arrow + 3; while (*b == ' ') b++; if (tc(b, &e, &p2)) {
         char *tl = strchr(arrow, '\n'); char text[2048] = ""; size_t o = 0;
-        if (tl) { tl++; int tag = 0, brace = 0; for (const char *c = tl; *c && o < sizeof text - 1; c++) { if (*c == '<') { tag = 1; continue; } if (*c == '>') { tag = 0; continue; } if (*c == '{') { brace = 1; continue; } if (*c == '}') { brace = 0; continue; } if (!tag && !brace) text[o++] = *c; } text[o] = 0; }
+        if (tl) { tl++; int tag = 0, brace = 0; for (const char *c = tl; *c && o < sizeof text - 1; c++) { if (!tag && *c == '<' && strchr(c + 1, '>')) { tag = 1; continue; } if (tag && *c == '>') { tag = 0; continue; } if (!brace && *c == '{' && strchr(c + 1, '}')) { brace = 1; continue; } if (brace && *c == '}') { brace = 0; continue; } if (!tag && !brace) text[o++] = *c; } text[o] = 0; }
         char *t0 = text; while (*t0 == ' ' || *t0 == '\n') t0++; char *t1 = t0 + strlen(t0); while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\n')) *--t1 = 0;
         if (*t0 && e > s) cue_add(&cues, &n, &cap, s, e, t0); } } }
     blk = next;

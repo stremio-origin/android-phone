@@ -41,6 +41,12 @@ void ph_box(float x, float y, float w, float h, float r);             /* any rou
 void ph_circle(float cx, float cy, float rad);
 void ph_text(float x, float y, float w, int n, int px, float lineH, int align); /* n lines of text on their way (bars; the last shorter) */
 void ph_surface(float x, float y, float w, float h, float r);         /* the surface alone, still: nothing is coming */
+void ph_wait(float x, float y, float w, float h, float r);            /* a surface still on its way: the animated waiting look */
+/* the app's loading motions: a tapered accent comet turning on a faint ring, and a soft comet gliding along a glass rail
+   (p: 0..1 of its turn), plus the same rail filled to a fraction (previews, downloads) */
+void ui_spinner(float cx, float cy, float r);
+void ui_loading_bar(float x, float y, float w, float p);
+void ui_progress_bar(float x, float y, float w, float frac);
 /* the picture (its corners baked in) over the waiting look, which stays until the picture has faded in; returns 1 when drawn */
 int  ph_picture(GLuint tex, float x, float y, float w, float h, float r, uint32_t tint);
 void card_standin(const Item *it, float x, float y, float w, float h, float r, int wide, float foot); /* a title with no art to show: its backdrop (wide: its poster) or a colour of its name, the title over it (foot: room kept clear under it, for a tag) */

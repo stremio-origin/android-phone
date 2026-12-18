@@ -33,6 +33,8 @@ WlPlat      wl_platform(const char *deviceName);  /* from plat_device_name() */
    else one of the old translated lines) */
 typedef struct { unsigned gen; int shown, showing; double since, showAt, endAt; char last[400]; const char *line; } WlSlot;
 const char *wl_slot(WlSlot *s, unsigned gen, double now, const char *real, int calm, WlCtx *c, WlHist *h, const char *(*tr)(const char *), int english);
+/* the same timing, but the real text is never taken away: returns real and puts the active light line (or "") in *flavor */
+const char *wl_slot_quiet(WlSlot *s, unsigned gen, double now, const char *real, int calm, WlCtx *c, WlHist *h, const char *(*tr)(const char *), int english, const char **flavor);
 int         wl_same_but_digits(const char *a, const char *b); /* "Finding peers… 4s" and "… 5s": the same text */
 
 /* the platform's own: its make or family when it can be read exactly, "" otherwise (a weak default here) */

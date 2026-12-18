@@ -1,4 +1,5 @@
 #include "ui/widgets.h"
+#include "ui/glass.h"
 #include "ui/palette.h"
 #include "ui/sound.h"
 #include "ui/shared.h"
@@ -24,7 +25,7 @@ static char markId[SB_ID]; static double markAt; /* the title just marked as wat
 void glass_rrect(float x, float y, float w, float h, float r, uint32_t base, float sheenTop, float sheenBottom, float edge) {
   gfx_rrect(x, y, w, h, r, base);
   if (sheenTop > 0 || sheenBottom > 0) gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(sheenTop * 255 + 0.5f)), WHITE_A((int)(sheenBottom * 255 + 0.5f)));
-  if (edge > 0) gfx_ring(x, y, w, h, r, 1, WHITE_A((int)(edge * 255 + 0.5f)));
+  if (edge > 0) gfx_ring(x, y, w, h, r, 1.1f, WHITE_A((int)(fminf(1, edge * 1.15f) * 255 + 0.5f)));
 }
 
 /* ---- the meta line ---- */
@@ -97,12 +98,13 @@ float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int alig
 #define PH_TH 32
 #endif
 #define PH_LEAN 0.404f  /* tan 22 degrees: the 158 degree sheen's angle, as the light's lean */
-#define PH_SPEED 760.0f /* units a second: a light crosses a poster in about a third of a second, one every 1.8 s */
-#define PH_PEAK 0.085f  /* the light's strength at its middle: low, a gleam on frosted glass, never a white band */
-#define PH_HALF 440.0f  /* half the light's width */
+#define PH_SPEED 640.0f /* units a second: a calm gleam crosses a poster in about half a second, one every 2.2 s */
+#define PH_PEAK 0.105f  /* the light's strength at its middle: a soft gleam on frosted glass, never a white band */
+#define PH_HALF 370.0f  /* half the main swell's width */
 #define PH_TINT RGB(0xdc, 0xd8, 0xf2) /* a cool lavender white: the light takes the surface's hue */
 void gfx_xform_point(float *x, float *y); /* layout -> screen with the current transform (gfx.c) */
-static float ph_profile(float d) { float x = 1 - fabsf(d) / PH_HALF; if (x <= 0) return 0; return x * x * x * (x * (x * 6 - 15) + 10); } /* one wide soft swell: an S-curve (smootherstep) from the middle out, no core, no edge */
+static float ph_swell(float d, float half) { float x = 1 - fabsf(d) / half; if (x <= 0) return 0; return x * x * x * (x * (x * 6 - 15) + 10); } /* wide soft swell: an S-curve, no core, no edge */
+static float ph_profile(float d) { return ph_swell(d, PH_HALF) + 0.30f * ph_swell(d + PH_HALF * 0.64f, PH_HALF * 0.42f); } /* a comet: the main swell with a quieter echo trailing behind it */
 /* the light's value (0..1) at a point of the tile (X in 0..PH_P, Y in 0..PH_VH); periodic in X */
 static float ph_tile(float X, float Y) { float d = fmodf(X + PH_LEAN * (Y - PH_VH / 2) - PH_P / 2, PH_P); if (d < 0) d += PH_P; return ph_profile(d - PH_P / 2); }
 static AtlasSlot phStrip; static int phStripOk;
@@ -143,10 +145,12 @@ static const AtlasSlot *ph_strip_slot(void) {
   phStripOk = atlas_put(px, PH_TW, PH_TH, 0, 1, &phStrip);
   return phStripOk ? &phStrip : NULL;
 }
+/* the motion clock scaled by Settings > Display > Animations (Off: placeholders rest still) */
+static float ph_clock(void) { float m = motion_factor(); return m <= 0.0001f ? 0.0f : (float)app_now() / m; }
 /* where the lights are now: the screen x where a tile starts (tiles repeat every PH_P) */
-static float ph_phase(void) { return fmodf((float)fmod(app_now() * PH_SPEED, PH_P), PH_P); }
+static float ph_phase(void) { return fmodf((float)fmod(ph_clock() * PH_SPEED, PH_P), PH_P); }
 /* the surface breathes very slightly, once per light passing */
-static float ph_breath(void) { float p = (float)fmod(app_now() * PH_SPEED / PH_P, 1.0); return 0.5f - 0.5f * cosf(p * 6.2832f); }
+static float ph_breath(void) { float p = (float)fmod(ph_clock() * PH_SPEED / PH_P, 1.0); return 0.5f - 0.5f * cosf(p * 6.2832f); }
 /* a screen x in the light's own frame (mirrored layouts: the lights drift the other way) */
 static float ph_lx(float X, int rtl) { return rtl ? SB_W - X : X; }
 /* the light over one rectangle of a placeholder (layout units), uv taken at its screen position, cut at the tiles' seams */
@@ -175,12 +179,14 @@ static float ph_at(float ph, int rtl, float x, float y) {
 }
 #define PH_SURF RGB(0x1e, 0x1c, 0x27)
 void ph_surface(float x, float y, float w, float h, float r) { gfx_rrect_v(x, y, w, h, r, col_mix(PH_SURF, 0xffffffffu, 0.062f), col_mix(PH_SURF, 0xffffffffu, 0.014f)); if (w > 8 && h > 8) gfx_ring(x, y, w, h, r, 1, WHITE_A(12)); }
+void ph_wait(float x, float y, float w, float h, float r) { ph_box(x, y, w, h, r); }
 void ph_box(float x, float y, float w, float h, float r) {
   if (w <= 0 || h <= 0) return;
   if (r > w / 2) r = w / 2; if (r > h / 2) r = h / 2; if (r < 0) r = 0;
-  float br = ph_breath() * 0.012f, top = 0.062f + br, bot = 0.014f + br;
+  float breath = ph_breath();
+  float br = breath * 0.015f, top = 0.062f + br, bot = 0.014f + br;
   gfx_rrect_v(x, y, w, h, r, col_mix(PH_SURF, 0xffffffffu, top), col_mix(PH_SURF, 0xffffffffu, bot));
-  if (w > 8 && h > 8) gfx_ring(x, y, w, h, r, 1, WHITE_A(12 + (int)(6 * ph_breath()))); /* the glass's thin lit edge (edges only: little to fill) */
+  if (w > 8 && h > 8) { gfx_ring(x, y, w, h, r, 1, WHITE_A(12 + (int)(8 * breath))); gfx_rrect_v(x + 1, y + 1, w - 2, fminf(h * 0.42f, 26.0f), r > 1 ? r - 1 : 0, WHITE_A(7 + (int)(5 * breath)), WHITE_A(0)); } /* the glass's thin lit edge and a quiet top sheen */
   float ph = ph_phase(); int rtl = app_rtl();
   const AtlasSlot *s = ph_strip_slot(); if (!s) return; GLuint tex = atlas_tex(s->page);
   float scl = gfx_scale(); int R = (int)(r * scl + 0.5f); float rq = R / scl; /* the radius the nine-slice corners are drawn at */
@@ -208,6 +214,65 @@ void ph_text(float x, float y, float w, int n, int px, float lineH, int align) {
   float bh = px * 0.62f, lh = lineH > 0 ? lineH : text_line_height(px);
   for (int i = 0; i < n; i++) { float bw = (n > 1 && i == n - 1) ? w * 0.58f : w, bx = align == ALIGN_CENTER ? x - bw / 2 : align == ALIGN_RIGHT ? x - bw : x;
     ph_box(bx, y + i * lh + (lh - bh) / 2, bw, bh, bh / 2); }
+}
+/* the app's loading motions: one tapered comet turning on a faint ring (head bright, tail fading) */
+void ui_spinner(float cx, float cy, float r) {
+  if (r <= 0.5f) return;
+  float th = fmaxf(2.0f, r * 0.24f);
+  float ph = (float)fmod(ph_clock() / 1.05, 1.0) * 6.2832f, pulse = 0.5f + 0.5f * sinf(ph);
+  gfx_ring(cx - r, cy - r, 2 * r, 2 * r, r, th, WHITE_A(32 + (int)(8 * pulse)));
+  int n = (int)(r * 1.5f); if (n < 14) n = 14; if (n > 36) n = 36;
+  float span = 2.35f, rr = r - th * 0.5f, rad = fmaxf(1.25f, th * 0.50f);
+  float ah = ph + span * 0.5f, hx = cx + cosf(ah) * rr, hy = cy + sinf(ah) * rr;
+  gfx_circle(hx, hy, rad * 4.6f, col_alpha(ACC2 | 0xff000000u, 0.055f + 0.030f * pulse)); /* the head's soft halo */
+  gfx_circle(hx, hy, rad * 2.7f, col_alpha(ACC2 | 0xff000000u, 0.120f + 0.050f * pulse));
+  for (int i = 0; i < n; i++) {
+    float u = (float)i / (float)(n - 1), an = ph - span * 0.5f + span * u;
+    float a = 0.06f + 0.90f * u * u, rd = rad * (0.50f + 0.60f * u);
+    gfx_circle(cx + cosf(an) * rr, cy + sinf(an) * rr, rd, col_alpha(ACC2 | 0xff000000u, a));
+  }
+  { float an = ph - span * 0.5f - 0.32f; gfx_circle(cx + cosf(an) * rr, cy + sinf(an) * rr, rad * 0.55f, col_alpha(ACC2 | 0xff000000u, 0.28f + 0.18f * pulse)); } /* a small spark trailing the tail */
+  gfx_circle(hx, hy, rad * 1.12f, WHITE_A((int)(236 + 18 * pulse)));
+}
+/* a soft comet gliding along a slim glass rail; p: 0..1 of its turn */
+void ui_loading_bar(float x, float y, float w, float p) {
+  if (w <= 2) return;
+  float h = 4.0f, r = h * 0.5f;
+  gfx_rrect(x, y, w, h, r, WHITE_A(30));
+  if (w > 6) gfx_rrect(x + 2, y + 1, w - 4, 1.2f, 0.6f, WHITE_A(18));
+  p = p - floorf(p);
+  float span = w * 0.46f, travel = w + span, head = x - span + travel * p;
+  float pulse = 0.5f + 0.5f * sinf(p * 6.2832f * 2.0f);
+  float gl = span * 1.30f, gx = head - gl * 0.52f;
+  gfx_clip_push(x, y - 8, w, h + 16);
+  gfx_rrect(gx - span * 0.26f, y - 5.5f, gl + span * 0.52f, h + 11, (h + 11) * 0.5f, col_alpha(ACC2 | 0xff000000u, 0.045f + 0.020f * pulse)); /* wide aura */
+  gfx_rrect(gx, y - 3.5f, gl, h + 7, (h + 7) * 0.5f, col_alpha(ACC2 | 0xff000000u, 0.110f + 0.030f * pulse));
+  gfx_rrect_h(head - span, y, span * 0.72f, h, r, col_alpha(ACC2, 0.0f), col_alpha(ACC2, 0.90f));
+  gfx_rrect_h(head - span * 0.28f, y, span * 0.28f, h + 0.5f, r, ACC2, col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.66f));
+  if (w > 20) gfx_rrect(head - span * 0.92f, y + 1.3f, span * 0.42f, 1.3f, 0.65f, col_alpha(col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.55f), 0.45f)); /* thin highlight on the tail */
+  gfx_circle(head - 1.5f, y + h * 0.5f, h * 1.55f + 0.45f * pulse, col_alpha(ACC2 | 0xff000000u, 0.16f + 0.06f * pulse)); /* the head's beat halo */
+  gfx_circle(head - 1.5f, y + h * 0.5f, h * 0.80f + 0.55f * pulse, col_alpha(col_mix(ACC2, 0xffffffffu, 0.80f), 0.86f));
+  { float tw = head - span * 0.42f - span * 0.13f * pulse; gfx_circle(tw, y + h * 0.5f, h * 0.30f, col_alpha(col_mix(ACC2, 0xffffffffu, 0.65f), 0.72f)); } /* trailing spark */
+  gfx_clip_pop();
+}
+/* the same rail filled to a fraction, its edge softly lit and a quiet gleam moving through it */
+void ui_progress_bar(float x, float y, float w, float frac) {
+  if (w <= 2) return;
+  if (frac < 0) frac = 0; if (frac > 1) frac = 1;
+  float h = 4.0f, r = h * 0.5f, fw = w * frac;
+  gfx_rrect(x, y, w, h, r, WHITE_A(34));
+  if (w > 6) gfx_rrect(x + 2, y + 1, w - 4, 1.2f, 0.6f, WHITE_A(16));
+  if (fw > 0.5f) {
+    float ph = (float)fmod(ph_clock() / 1.4, 1.0);
+    gfx_rrect_h(x, y, fw, h, r, ACC, ACC2);
+    if (fw > 14) { gfx_clip_push(x, y - 6, fw, h + 12); float sx = x - 48 + (fw + 96) * ph, sw = fminf(72.0f, fw * 0.55f + 18);
+      gfx_rrect_h(sx, y, sw * 0.5f, h, r, WHITE_A(0), WHITE_A(96)); gfx_rrect_h(sx + sw * 0.5f, y, sw * 0.5f, h, r, WHITE_A(96), WHITE_A(0)); gfx_clip_pop(); }
+    if (frac < 0.999f) {
+      float pul = 0.5f + 0.5f * sinf((float)fmod(ph_clock() / 0.9, 1.0) * 6.2832f);
+      gfx_circle(x + fw - 1.5f, y + h * 0.5f, 6.2f + 1.4f * pul, col_alpha(ACC2 | 0xff000000u, 0.24f + 0.08f * pul));
+      gfx_circle(x + fw - 1.5f, y + h * 0.5f, 2.2f, col_mix(ACC2, 0xffffffffu, 0.70f));
+    }
+  }
 }
 /* a picture in its box, or the waiting look under it until it has faded in (the picture's corners are its own) */
 int ph_picture(GLuint tex, float x, float y, float w, float h, float r, uint32_t tint) {
@@ -351,9 +416,15 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
     float lh = text_line_height(26), gh = 12 + lh + 26;
     gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), BLACK_A(224));
     text_draw(cp->lbl, app_rtl() ? x + w - 15 : x + 15, y + h - 26 - lh, 26, 600, WHITE_A(255), 0, w - 30, ALIGN_START);
-    if (cp->left[0]) { float tw = cp->leftW, th = 10 + text_line_height(22), bx = app_rtl() ? x + 12 : x + w - 12 - tw;
-      gfx_rrect(bx, y + 12, tw, th, 11, RGBA(12, 11, 17, 199)); text_draw(cp->left, bx + 13, y + 12 + 5, 22, 700,
- WHITE_A(255), 0.2f, 0, ALIGN_LEFT); }
+    if (cp->left[0]) {
+      int isNew = it->progress <= 0.001f;
+      float tw = cp->leftW + (isNew ? 14 : 0), th = 10 + text_line_height(22), bx = app_rtl() ? x + 12 : x + w - 12 - tw;
+      gfx_rrect(bx, y + 12, tw, th, th / 2, isNew ? RGBA(16, 46, 36, 216) : RGBA(12, 11, 17, 206));
+      gfx_rrect_v(bx, y + 12, tw, th * 0.5f, th / 2, WHITE_A(16), WHITE_A(0));
+      gfx_ring(bx, y + 12, tw, th, th / 2, 1.1f, isNew ? RGBA(52, 211, 153, 175) : WHITE_A(36));
+      if (isNew) gfx_circle(bx + 14, y + 12 + th / 2, 4.5f, RGB(0x34, 0xd3, 0x99));
+      text_draw(cp->left, bx + (isNew ? 25 : 13), y + 12 + 5, 22, 700, WHITE_A(250), 0.2f, 0, ALIGN_LEFT);
+    }
     if (it->progress > 0) { float bw = w - 28, pw = bw * (it->progress > 1 ? 1 : it->progress); /* inset and rounded, never edge to edge; the accent a touch lighter */
       gfx_rrect(x + 14, y + h - 13 - 6, bw, 6, 3, WHITE_A(61)); if (pw >= 1) gfx_rrect(app_rtl() ? x + 14 + bw - pw : x + 14, y + h - 13 - 6, pw, 6, 3, col_mix(ACC, 0xffffffffu, 0.2f)); }
   }
@@ -369,8 +440,8 @@ void focus_tick(FocusPop *f, float dt) { timer_tick(&f->pop, dt); }
 /* ---- the focus lift ---- */
 #define LIFT_N 32
 #define LIFT 0.09f       /* how much it grows (clearly: the focused card must stand out at a glance) */
-#define LIFT_DUR 0.24f   /* in and out */
-#define GLARE_DUR 0.55f  /* the glare's one pass */
+#define LIFT_DUR 0.16f   /* snappy spring-like focus lift */
+#define GLARE_DUR 0.38f  /* crisp glare pass */
 typedef struct { unsigned long long key; Tween k; double t0; unsigned seen; int on; } LiftE;
 static LiftE LT[LIFT_N]; static unsigned liftFrame; static unsigned long long liftCur; static float liftDim = 1;
 /* the lift's own shadow and glass, weaker (a row melting over a background trailer: the card fades as the row does,
@@ -400,7 +471,10 @@ float lift_begin_z(unsigned long long key, int focused, float hold, float x, flo
     k = e->k.v; }
   float hk = hold > 0 ? ease_apply(EASE_IN_OUT, hold) : 0, s = (1 + zoom * k) * (1 - 0.04f * hk); /* held: it sinks a little while the line runs */
   gfx_scale_push(s, s, x + w / 2, y + h / 2);
-  if (k * liftDim > 0.002f) gfx_shadow(x, y + 14, w, h, r, 34, BLACK_A((int)(160 * k * liftDim)));
+  if (k * liftDim > 0.002f) {
+    gfx_shadow(x, y + 14, w, h, r, 34, BLACK_A((int)(145 * k * liftDim)));
+    gfx_shadow(x, y + 8, w, h, r, 26, col_alpha(ACC | 0xff000000u, 0.22f * k * liftDim));
+  }
   return k;
 }
 void lift_end(unsigned long long key, float x, float y, float w, float h, float r) {
@@ -526,9 +600,9 @@ void hold_trace_draw(float x, float y, float w, float h, float r, float p) {
 
 /* ---- the ring ---- */
 void ring_to(Ring *r, float x, float y, int instant) {
-  if (!r->shown || instant) { tween_set(&r->x, x); tween_set(&r->y, y); r->shown = 1; timer_start(&r->pop, 0.32f); r->moved = app_now(); return; } /* appears in place */
+  if (!r->shown || instant) { tween_set(&r->x, x); tween_set(&r->y, y); r->shown = 1; timer_start(&r->pop, 0.22f); r->moved = app_now(); return; } /* appears in place */
   if (r->x.to == x && r->y.to == y) return;
-  tween_to(&r->x, x, 0.3f, EASE_OUT); tween_to(&r->y, y, 0.3f, EASE_OUT); if (focus_pops(&r->moved)) timer_start(&r->pop, 0.32f); /* lands with a small pop; held, it only glides */
+  tween_to(&r->x, x, 0.18f, EASE_SNAP); tween_to(&r->y, y, 0.18f, EASE_SNAP); if (focus_pops(&r->moved)) timer_start(&r->pop, 0.22f); /* lands with a snappy pop; held, it only glides */
 }
 void ring_hide(Ring *r) { r->shown = 0; }
 void ring_tick(Ring *r, float dt) { tween_tick(&r->x, dt); tween_tick(&r->y, dt); timer_tick(&r->pop, dt); }
@@ -536,10 +610,10 @@ void ring_tick(Ring *r, float dt) { tween_tick(&r->x, dt); tween_tick(&r->y, dt)
 /* ---- the pill ---- */
 void pill_to(Pill *p, float x, float y, float w, float h) {
   float d = p->dur > 0 ? p->dur : GLIDE_DUR;
-  if (!p->shown) { tween_set(&p->x, x); tween_set(&p->y, y); tween_set(&p->w, w); tween_set(&p->h, h); p->shown = 1; tween_to(&p->a, 1, 0.2f, EASE_OUT); return; }
-  tween_to(&p->x, x, d, GLIDE_EASE); tween_to(&p->y, y, d, GLIDE_EASE); tween_to(&p->w, w, d, GLIDE_EASE); tween_to(&p->h, h, d, GLIDE_EASE); tween_to(&p->a, 1, 0.2f, EASE_OUT);
+  if (!p->shown) { tween_set(&p->x, x); tween_set(&p->y, y); tween_set(&p->w, w); tween_set(&p->h, h); p->shown = 1; tween_to(&p->a, 1, 0.14f, EASE_SNAP); return; }
+  tween_to(&p->x, x, d, GLIDE_EASE); tween_to(&p->y, y, d, GLIDE_EASE); tween_to(&p->w, w, d, GLIDE_EASE); tween_to(&p->h, h, d, GLIDE_EASE); tween_to(&p->a, 1, 0.14f, EASE_SNAP);
 }
-void pill_hide(Pill *p) { if (p->shown) { p->shown = 0; tween_to(&p->a, 0, 0.2f, EASE_OUT); } }
+void pill_hide(Pill *p) { if (p->shown) { p->shown = 0; tween_to(&p->a, 0, 0.14f, EASE_SNAP); } }
 void pill_tick(Pill *p, float dt) { tween_tick(&p->x, dt); tween_tick(&p->y, dt); tween_tick(&p->w, dt); tween_tick(&p->h, dt); tween_tick(&p->a, dt); }
 
 /* a channel's state as a mark, only once a try has said it: LIVE (st 1: a stream of it played or answered with real

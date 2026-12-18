@@ -445,7 +445,7 @@ int sp_torrents(void) { return prev_enabled() && !strcmp(store_get("seekPreviews
 static void ctx_close(void) { spHold = 0; /* (the film gone: no conversion of it to wait for) */ pthread_mutex_lock(&gmu); Ctx *c = cur; cur = NULL; pthread_mutex_unlock(&gmu); if (!c) return;
   pthread_mutex_lock(&c->mu); if (!c->partial || c->tor) cache_save(c); c->stop = 1; pthread_cond_broadcast(&c->cv);
   fprintf(stderr, "[seekprev] closed: %d pictures, %d none, %ld KB read in %.0f s, %.0f ms CPU each\n", c->got, c->fails, c->bytes / 1024, mono() - c->t0, c->meanMs); pthread_mutex_unlock(&c->mu); ctx_drop(c);
-  for (int i = 0; i < NTEX; i++) texKA[i] = -1; shownK = -1; }
+  for (int i = 0; i < NTEX; i++) { if (texA[i]) { gfx_tex_free(texA[i]); texA[i] = 0; } texKA[i] = -1; texWA[i] = texHA[i] = 0; } shownK = -1; }
 void sp_close(void) { ctx_close(); }
 static void link_for(Ctx *c, double mbps);
 static void reuse_start(Ctx *c);
@@ -479,7 +479,7 @@ static Ctx *ctx_make(MkvSession *m, const char *key, int partial, int prep, doub
   if (partial && !prep && sp_torrents() && !strncmp(mkv_url(m), "http://127.0.0.1", 16)) { /* a torrent through the engine: its keyframes read as previews (lowest priority, never the playhead) */
     char u[600]; snprintf(u, sizeof u, "%s%spreview", mkv_url(m), strchr(mkv_url(m), '?') ? "&" : "?"); mkv_set_key_url(m, u); c->tor = 1; c->multi = 0; c->capBytes = 500L << 20; }
   c->prep = prep; if (!partial || c->tor) cache_load(c); /* (opened before: its pictures at once) */
-  pthread_mutex_init(&c->mu, NULL); pthread_cond_init(&c->cv, NULL); int nf = c->tor ? 3 : prep == 1 || partial || (sp_metered && sp_metered()) ? 1 : 4; /* (a torrent: three preview reads at once, each one piece at the lowest priority) */ c->lanes = nf < 3 ? nf : 3; if (c->tight) c->lanes = 1; else if (c->heavy && c->lanes > 2) c->lanes = 2; c->multi = c->tor ? 0 : -1; /* (the wait is the server's answer, not the phone: six at once for the first pass) */ c->refs = 1 + nf + 1;
+  pthread_mutex_init(&c->mu, NULL); pthread_cond_init(&c->cv, NULL); int nf = c->tor ? 3 : prep == 1 || partial || (sp_metered && sp_metered()) ? 1 : c->heavy ? 2 : 3; c->lanes = nf < 3 ? nf : 3; if (c->tight) c->lanes = 1; else if (c->heavy && c->lanes > 2) c->lanes = 2; c->multi = c->tor ? 0 : -1; c->refs = 1 + nf + 1;
   for (int i = 0; i < nf; i++) { pthread_t a; if (pthread_create(&a, NULL, fetch_run, c)) c->refs--; else pthread_detach(a); } { pthread_t b; if (pthread_create(&b, NULL, decode_run, c)) c->refs--; else pthread_detach(b); }
 #ifndef SB_PHONE
   if (!partial) { c->refs++; pthread_t b2; if (pthread_create(&b2, NULL, decode_run, c)) c->refs--; else pthread_detach(b2); } /* (a TV: a second decoder for the held, paused or idle times) */
@@ -602,7 +602,7 @@ static int tex_out(Ctx *c, int slot, int k, int kb, int exact, double t, double 
   static unsigned upF; static double upMs; if (gfx_frame() != upF) { upF = gfx_frame(); upMs = 0; }
   if (!rgb && texK != k && c->e[k].jpg && (upMs == 0 || upMs < 3)) { double u0 = mono(); int x, y, n; unsigned char *px = stbi_load_from_memory(c->e[k].jpg, c->e[k].len, &x, &y, &n, 3);
     if (px && x == W && y == H) { unsigned char *cp = malloc((size_t)x * y * 3); if (cp) { memcpy(cp, px, (size_t)x * y * 3); ring_put(c, k, cp); rgb = cp; } } if (px) stbi_image_free(px); upMs += (mono() - u0) * 1000 + 0.001; }
-  if (rgb && texK != k) { if (!tex || texW != W || texH < H) { if (tex) gfx_tex_free(tex); unsigned char *z = calloc((size_t)W * W, 3); tex = z ? gfx_tex_create(z, W, W, 3, 1) : 0; free(z); texW = W; texH = W; }
+  if (rgb && texK != k) { if (!tex || texW != W || texH != H) { if (tex) gfx_tex_free(tex); unsigned char *z = calloc((size_t)W * H, 3); tex = z ? gfx_tex_create(z, W, H, 3, 1) : 0; free(z); texW = W; texH = H; }
     if (tex) { gfx_tex_update(tex, rgb, 0, 0, W, H, 3); texK = k; { static Ctx *bc; static int seen[16], ns; if (bc != c) { bc = c; ns = 0; } int dup = 0; for (int i = 0; i < ns; i++) if (seen[i] == k) dup = 1; /* (each picture learnt from once: the same dark one counted three times cropped to a band) */
         if (!dup && c->barN < 16) { if (ns < 16) seen[ns++] = k; bars_learn(c, rgb); } } } }
   if (texK == k) ok = 1;

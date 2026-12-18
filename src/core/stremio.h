@@ -10,8 +10,8 @@
 
 /* the longest title id and video id kept (#81: an addon's 64-character event id lost its last character in 64 bytes,
    and its streams were asked for under the cut id); a video id is the title's and ":season:episode" after it */
-#define SB_ID 128
-#define SB_VID 160
+#define SB_ID 256
+#define SB_VID 256
 /* a catalog entry / library card */
 typedef struct {
   char id[SB_ID], type[16], name[256], poster[512], background[512], logo[512], description[1024], metaLine[96];
@@ -158,9 +158,30 @@ int  sb_stream_subs(const Stream *s, SubEntry **out);
 
 /* ---- search ---- */
 void sb_suggest(const char *q, void (*cb)(ItemList *list, char names[6][128], int nnames, void *ud), void *ud);
-/* Discover as the official app's: its types, a type's catalogs (the addon's name in addon[]), a catalog's genres, the catalog asked with one */
+/* Discover as the official app's: its types, a type's catalogs (the addon's name in addon[]), a catalog's genres/extras, the catalog asked with them */
 int  sb_disc_types(char (*out)[16], int max);
 int  sb_disc_cats(const char *type, CatalogDef *out, char (*addon)[64], int max);
 int  sb_disc_cat_genres(const CatalogDef *d, char (*out)[48], int max, int *required);
 void sb_disc_with_genre(CatalogDef *d, const char *genre);
+int  sb_disc_cat_extras(const CatalogDef *d, char (*names)[32], int *req, int max);
+int  sb_disc_cat_extra_opts(const CatalogDef *d, const char *extraName, char (*out)[64], int max, int *required);
+void sb_disc_with_extras(CatalogDef *d, const char *const *names, const char *const *vals, int n);
+int  sb_disc_cat_shape(const CatalogDef *d); /* 0 poster, 1 landscape, 2 square */
+
+/* ---- addon health monitor & automatic circuit breaker ---- */
+typedef struct { int avgMs, lastMs, okCount, failCount, fails, lastStatus, pausedSec; } AddonHealth;
+void sb_addon_health_record(const char *name, int ok, int ms, int httpStatus);
+int  sb_addon_health_paused(const char *name);
+int  sb_addon_health_get(const char *name, AddonHealth *out);
+void sb_addon_health_reset(void);
+void sb_addon_health_probe_all(void (*onUpdate)(void *ud), void *ud);
+int  sb_addon_health_probing(void);
+
+/* ---- quick season management ---- */
+void lib_season_watched(const char *id, const cJSON *videos, int season, int *outWatched, int *outTotal);
+void lib_set_season_watched(const Item *show, const cJSON *videos, int season, int on);
+
+/* ---- profile watch statistics ---- */
+typedef struct { int movies, episodes, totalMin, libTotal; } WatchStats;
+void sb_watch_stats(WatchStats *out);
 #endif

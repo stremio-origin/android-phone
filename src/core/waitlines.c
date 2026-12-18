@@ -67,16 +67,25 @@ int wl_pick(const WlCtx *c, WlHist *h) { return pick_in(choose_pool(c), c->rnd, 
 int wl_same_but_digits(const char *a, const char *b) {
   while (*a || *b) { while (*a >= '0' && *a <= '9') a++; while (*b >= '0' && *b <= '9') b++; if (*a != *b) return 0; if (*a) { a++; b++; } } return 1; }
 
-const char *wl_slot(WlSlot *s, unsigned gen, double now, const char *real, int calm, WlCtx *c, WlHist *h, const char *(*tr)(const char *), int english) {
+static const char *wl_slot_run(WlSlot *s, unsigned gen, double now, const char *real, int calm, WlCtx *c, WlHist *h, const char *(*tr)(const char *), int english, const char **flavor) {
+  if (flavor) *flavor = "";
   if (s->gen != gen) { s->gen = gen; s->shown = s->showing = 0; s->since = now; s->showAt = s->endAt = 0; s->last[0] = 0; s->line = NULL; }
   if (!wl_same_but_digits(real, s->last)) { snprintf(s->last, sizeof s->last, "%s", real); s->since = now; /* the real text changed: it takes the place at once */
     if (s->showing) { s->showing = 0; s->endAt = now; } }
   if (!calm) { if (s->showing) { s->showing = 0; s->endAt = now; } return real; }
-  if (s->showing) { if (now - s->showAt < 3.5) return s->line; s->showing = 0; s->endAt = now; return real; }
+  if (s->showing) { if (now - s->showAt < 3.5) { if (flavor) { *flavor = s->line; return real; } return s->line; } s->showing = 0; s->endAt = now; return real; }
   if (s->shown >= 3 || now - s->since < 4) return real;
   if (s->shown == 1 && now - s->endAt < 5) return real; /* the 2nd at least 5 s after the 1st went */
   if (s->shown == 2 && now - s->endAt < 6) return real; /* the 3rd at least 6 s after the 2nd */
   c->nth = s->shown; int id = wl_pick(c, h); const char *key = wl_text(id), *t = tr ? tr(key) : key;
   if (!english && (!t || !strcmp(t, key))) { WlCtx o = *c; int oid = pick_in(WLP_OLD, o.rnd, h); key = wl_text(oid); t = tr ? tr(key) : key; } /* not translated yet: an old translated line */
-  s->line = t; s->showing = 1; s->showAt = now; s->shown++; return s->line;
+  s->line = t; s->showing = 1; s->showAt = now; s->shown++;
+  if (flavor) { *flavor = s->line; return real; }
+  return s->line;
+}
+const char *wl_slot(WlSlot *s, unsigned gen, double now, const char *real, int calm, WlCtx *c, WlHist *h, const char *(*tr)(const char *), int english) {
+  return wl_slot_run(s, gen, now, real, calm, c, h, tr, english, NULL);
+}
+const char *wl_slot_quiet(WlSlot *s, unsigned gen, double now, const char *real, int calm, WlCtx *c, WlHist *h, const char *(*tr)(const char *), int english, const char **flavor) {
+  return wl_slot_run(s, gen, now, real, calm, c, h, tr, english, flavor);
 }

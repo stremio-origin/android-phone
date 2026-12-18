@@ -75,6 +75,7 @@ static void hexs(const unsigned char *b, size_t n, char *o) { static const char 
 static void pin_hash(const char *salt, const char *pin, char *out) { SHA256_CTX c; unsigned char d[32]; sha256_init(&c); sha256_update(&c, (const unsigned char *)salt, strlen(salt)); sha256_update(&c, (const unsigned char *)"|", 1); sha256_update(&c, (const unsigned char *)pin, strlen(pin)); sha256_final(&c, d); hexs(d, 16, out); }
 static int pin_ok_form(const char *p) { if (!p || strlen(p) != 4) return 0; for (int i = 0; i < 4; i++) if (p[i] < '0' || p[i] > '9') return 0; return 1; }
 int profiles_locked(const char *id) { const Profile *p = profiles_get(id); return p && p->pin[0]; }
+int profiles_other_locked(const char *id) { for (int i = 0; i < nlive; i++) { const Profile *p = &pr[live[i]]; if (p->pin[0] && (!id || strcmp(p->id, id))) return 1; } return 0; }
 int profiles_check_pin(const char *id, const char *pin4) { const Profile *p = profiles_get(id); if (!p || !p->pin[0]) return 1; if (!pin_ok_form(pin4)) return 0;
   const char *d = strchr(p->pin, '$'); if (!d) return 0; char salt[40]; snprintf(salt, sizeof salt, "%.*s", (int)(d - p->pin), p->pin); char h[40]; pin_hash(salt, pin4, h); return !strcmp(h, d + 1); }
 static int wrongN; static double closedUntil;
@@ -104,7 +105,7 @@ int profiles_add(const char *name, unsigned seed, int pal, char *outId, size_t c
   snprintf(p.name, sizeof p.name, "%s", name); p.seed = seed; p.pal = ((pal % PROF_PALETTES) + PROF_PALETTES) % PROF_PALETTES; int mo = 0; for (int i = 0; i < npr; i++) if (pr[i].ord > mo) mo = pr[i].ord; p.ord = mo + 1; stamp(&p);
   /* its file: a copy of the preferences of the one in use (its language and subtitles right from the first second), an empty library */
   cJSON *t = cJSON_CreateObject(); const char *const *keys = NULL; (void)keys;
-  static const char *const PREFS[] = { "seekStep", "bingeWatch", "enableNextVideo", "nextCard", "showChapters", "seekPreviews", "seekPreviewsWait", "skipIntro", "aspectMode", "trailerPlace", "bgTrailer", "bgTrailerVol", "subsLang", "subsMode", "subtitleSize", "subsFont", "subsFontAr", "subsColor", "subsOutlineColor", "subsBgStyle", "subsBright", "subsPosPct", "subsPosition", "subsAssStyle", "defaultAudioTrack", "enableDefaultAudioTrack", "uiSound", "accent", "clockFormat", "spoilers", "ssDelay", "uiLang", "libSort", "homeLayout", "homeScale", "homeStyle", NULL };
+  static const char *const PREFS[] = { "seekStep", "bingeWatch", "enableNextVideo", "nextCard", "showChapters", "seekPreviews", "seekPreviewsWait", "skipIntro", "aspectMode", "trailerPlace", "bgTrailer", "bgTrailerVol", "subsLang", "subsMode", "subtitleSize", "subsFont", "subsFontAr", "subsColor", "subsOutlineColor", "subsBgStyle", "subsBright", "subsPosPct", "subsPosition", "subsAssStyle", "defaultAudioTrack", "enableDefaultAudioTrack", "uiSound", "accent", "clockFormat", "spoilers", "ssDelay", "uiLang", "libSort", "homeLayout", "homeScale", "homeStyle", "playSpeed", "seekPrevSize", "uiFont", "menuGlow", "uiGlass", "uiMotion", NULL };
   for (int i = 0; PREFS[i]; i++) { const char *v = store_kept(PREFS[i], NULL); /* (never a value the studio only previews) */ if (v) cJSON_AddStringToObject(t, PREFS[i], v); }
   { const cJSON *e; cJSON_ArrayForEach(e, store_tree(0)) if (e->string && !strncmp(e->string, "adOn_", 5) && cJSON_IsString(e)) cJSON_AddStringToObject(t, e->string, e->valuestring); } /* (its addons on and off as its maker's) */
   cJSON_AddStringToObject(t, "adOnFrom", profiles_active()); /* (made with them: no taking main's later) */
@@ -113,11 +114,19 @@ int profiles_add(const char *name, unsigned seed, int pal, char *outId, size_t c
   pr[npr++] = p; save(); if (outId) snprintf(outId, cap, "%s", p.id); fprintf(stderr, "[profiles] added %s (%d now)\n", p.id, profiles_count()); return 1; }
 int profiles_rename(const char *id, const char *name) { Profile *p = rec(id); if (!p || p->del || !name_ok(name)) return 0; if (!strcmp(p->name, name)) return 1; snprintf(p->name, sizeof p->name, "%s", name); stamp(p); save(); return 1; }
 int profiles_set_face(const char *id, unsigned seed, int pal) { Profile *p = rec(id); if (!p || p->del) return 0; p->seed = seed; p->pal = ((pal % PROF_PALETTES) + PROF_PALETTES) % PROF_PALETTES; stamp(p); save(); return 1; }
+int profiles_set_kids(const char *id, int on) { Profile *p = rec(id); if (!p || p->del) return 0; if (!on && p->kids && profiles_kids_active() && !strcmp(id, profiles_active())) { fprintf(stderr, "[profiles] kids mode off refused: the person in use is a child\n"); return 0; } if (p->kids == (on ? 1 : 0)) return 1; p->kids = on ? 1 : 0; stamp(p); save(); return 1; }
+int profiles_move(const char *id, int dir) { if (!id || !*id || !dir) return 0; int at = -1; for (int i = 0; i < nlive; i++) if (!strcmp(pr[live[i]].id, id)) { at = i; break; }
+  int to = at + (dir > 0 ? 1 : -1); if (at < 0 || to < 0 || to >= nlive || !strcmp(id, PROF_MAIN)) return 0;
+  for (int i = 0; i < nlive; i++) pr[live[i]].ord = i; /* (the order as it shows: a clean sequence to swap in) */
+  int a = pr[live[at]].ord, b = pr[live[to]].ord; pr[live[at]].ord = b; pr[live[to]].ord = a;
+  stamp(&pr[live[at]]); stamp(&pr[live[to]]); save(); return 1; }
+int profiles_kids_active(void) { const Profile *p = profiles_get(profiles_active()); return p && p->kids ? 1 : 0; }
 int profiles_set_pin(const char *id, const char *pin4) { Profile *p = rec(id); if (!p || p->del) return 0;
   if (!pin4) p->pin[0] = 0; else { if (!pin_ok_form(pin4)) return 0; unsigned char b[6]; if (!rnd(b, 6)) return 0; char salt[16]; hexs(b, 6, salt); char h[40]; pin_hash(salt, pin4, h); snprintf(p->pin, sizeof p->pin, "%s$%s", salt, h); }
   stamp(p); save(); fprintf(stderr, "[profiles] %s %s\n", id, pin4 ? "locked" : "unlocked"); return 1; }
 static void use_main_now(void);
 int profiles_delete(const char *id) { Profile *p = rec(id); if (!p || p->del || !strcmp(id, PROF_MAIN)) return 0;
+  if (!strcmp(id, profiles_active()) && profiles_kids_active()) { fprintf(stderr, "[profiles] delete refused: a child's profile is in use (switch to a parent first)\n"); return 0; }
   int wasActive = !strcmp(profiles_active(), id); if (wasActive) use_main_now();
   p->del = 1; p->name[0] = 0; p->pin[0] = 0; stamp(p); save();
   char f[1200]; profiles_file_of(id, f, sizeof f); store_remove_file(f); person_files_remove(id); fprintf(stderr, "[profiles] deleted %s\n", id); return 1; }

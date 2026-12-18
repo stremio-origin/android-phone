@@ -18,14 +18,17 @@ const char *scrobble_user(void);       /* the Trakt username once known ("" befo
 int  scrobble_on(void);                /* connected and Settings › Trakt › Track what you watch on */
 void scrobble_tick(void);              /* once a frame: the queue, the renewal */
 
-/* connecting: the code first (cb(1, ud) once a code is there to show, cb(0, ud) when Trakt could not be reached),
-   then scrobble_link_poll() while it is on screen: 1 = connected, 0 = still waiting, -1 = over (expired, refused) */
+/* connecting: device code flow (for TV QR / manual code) */
 void scrobble_link_start(void (*cb)(int ok, void *ud), void *ud);
 const char *scrobble_link_code(void);  /* the code to enter */
 const char *scrobble_link_url(void);   /* where to enter it */
 int  scrobble_link_poll(void);
 const char *scrobble_link_error(void); /* why it is over, already translated ("" while it is not) */
 void scrobble_link_cancel(void);
+
+/* Direct 1-tap browser OAuth 2.0 (Google / Apple / Email+Password on trakt.tv, zero manual code entry) */
+int  scrobble_oauth_url(const char *redirectUri, char *out, size_t cap);
+void scrobble_exchange_code(const char *code, const char *redirectUri, void (*cb)(int ok, const char *err, void *ud), void *ud);
 /* the account, for its card: username, name, VIP, joined (YYYY-MM-DD), films and episodes watched, minutes in all;
    haveUser / haveStats once each has come. scrobble_profile_ask() when the card shows (every 10 minutes at most) */
 typedef struct { char user[96], name[96], joined[16]; int vip, movies, episodes, haveUser, haveStats; long minutes; } TraktProfile;
