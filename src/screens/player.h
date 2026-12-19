@@ -30,12 +30,11 @@ void player_draw(void);
 /* the next play's captions when it is a trailer (type "other"): set before player_play, shown with the CC button; the
    trailer's own name (the tag over the art and in the title block) is the stream's name */
 void player_trailer_subs(const TrailerSub *subs, int n);
+void player_trailer_localized(int localized);
 /* the next play's fallback URL: the same file another way, tried once when the first one fails */
 void player_fallback(const char *url);
-/* the next play's captions when it is a trailer (type "other"): IMDb's or YouTube's tracks, fetched with
-   trailer_sub_load when chosen; n = 0 for none */
-#include "core/trailer.h"
-void player_trailer_subs(const TrailerSub *subs, int n);
+/* the next play's lower-resolution trailer MP4 step-down URLs (720p, 480p), tried on error, timeout or mid-playback stutter */
+void player_trailer_fallbacks(const char down[2][2048]);
 /* a file's chapters, the best source for the skip prompts: a reader that can list them sets the hook; it is called
    when the skips are looked up and answers once with player_chapters() (n = 0: none) */
 typedef struct { char name[96]; double s, e; } PlayerChapter;
@@ -80,4 +79,23 @@ void player_studio_prompt_place(float *right, float *bottom); /* where the next-
 float player_studio_fill(double t);                           /* their countdown's curve (0..1) */
 void player_link_from(int phone);   /* the next play is a link: typed here (0) or sent from the phone page (1): its loader says so */
 int  player_closing(void);         /* open, and on its way out */
+#ifdef SB_PHONE
+/* Phone player & X-Ray 2.5 bridge (defined in screens/player.c) */
+int  player_now(Item *it, char *vid, size_t vcap, const Stream **st);
+const char *player_name(void);
+const char *player_title_type(void);
+const char *player_title_id(void);
+const char *player_vid(void);
+int  player_season(void);
+int  player_episode(void);
+double player_time(void);
+double player_dur(void);
+void player_seek_to(double t);
+void player_open_title(const char *type, const char *id, const char *name, const char *year, const char *poster);
+void player_xray_info(char *epLine, size_t epCap, char *desc, size_t dCap, char *rating, size_t rCap, char *runtime, size_t rtCap, char *genres, size_t gCap);
+int  player_xray_cast(int max, char (*names)[96], char (*roles)[96], char (*imgs)[300], int *kinds, int *tids);
+int  player_xray_scenes(int max, double *times, char (*names)[96], int *kinds, int *curIdx);
+int  player_sub_search(const char *q, int max, double *times, char (*lines)[120]);
+void player_xray_stream(char *vidInfo, size_t vCap, char *audInfo, size_t aCap, char *subInfo, size_t sCap, char *netInfo, size_t nCap);
+#endif
 #endif

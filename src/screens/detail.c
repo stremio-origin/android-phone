@@ -257,12 +257,15 @@ static void ppl_build(void) {
   D.nppl = 0;
   { const Credit *c = NULL; int n = credits_get(D.p.it.type, ID(), &c); /* TMDB's people: the cast and the parts they play, with their photos */
     if (n < 0 && app_now() - D.openAt < 2.0) { faces_cancel(); D.pIdx = 0; return; } /* on its way: the row waits for it (2 s at most), never a short list replaced by it */
-    if (n > 0) { for (int i = 0; i < n && D.nppl < MAXPPL; i++) { int dup = 0; for (int k = 0; k < D.nppl && !dup; k++) dup = !strcmp(D.ppl[k].name, c[i].name); if (dup) continue;
-        Person *p = &D.ppl[D.nppl++]; memset(p, 0, sizeof *p); snprintf(p->name, sizeof p->name, "%s", c[i].name); snprintf(p->img, sizeof p->img, "%s", c[i].img); p->tid = c[i].tid; p->settled = 1;
+    if (n > 0) { int rich = 0; for (int i = 0; i < n && D.nppl < MAXPPL; i++) { int dup = 0; for (int k = 0; k < D.nppl && !dup; k++) dup = !strcmp(D.ppl[k].name, c[i].name); if (dup) continue;
+        Person *p = &D.ppl[D.nppl++]; memset(p, 0, sizeof *p); snprintf(p->name, sizeof p->name, "%s", c[i].name); snprintf(p->img, sizeof p->img, "%s", c[i].img); p->tid = c[i].tid; p->settled = 1; if (c[i].tid > 0 || c[i].img[0]) rich = 1;
         snprintf(p->role, sizeof p->role, "%s", c[i].kind == CRED_DIRECTOR ? T("Director") : c[i].kind == CRED_WRITER ? T("Writer") : c[i].role); }
       D.pIdx = keep < D.nppl ? keep : 0; faces_cancel();
-      int same = nold == D.nppl; for (int i = 0; same && i < D.nppl; i++) same = !strcmp(old[i], D.ppl[i].name);
-      if (same) for (int i = 0; i < D.nppl; i++) { D.ppl[i].a = kept[i].a; D.ppl[i].f = kept[i].f; } /* (the same people: their fades stay) */
+      if (rich) { int same = nold == D.nppl; for (int i = 0; same && i < D.nppl; i++) same = !strcmp(old[i], D.ppl[i].name);
+        if (same) for (int i = 0; i < D.nppl; i++) { D.ppl[i].a = kept[i].a; D.ppl[i].f = kept[i].f; } /* (the same people: their fades stay) */
+        return; }
+      { const char *names[MAXPPL]; for (int i = 0; i < D.nppl; i++) names[i] = D.ppl[i].name;
+        if (D.nppl) faces_find(names, D.nppl, js_str(D.meta, "name", ""), on_face, (void *)(uintptr_t)D.gen); }
       return; } }
   const char *keys[3] = { "director", "writer", "cast" }; int maxn[3] = { 1, 1, 9 }; /* the cast first: two directors and two writers left room for five actors */
   for (int k = 0; k < 3; k++) { const cJSON *x = cJSON_GetObjectItem(D.meta, keys[k]), *e; int n = 0;

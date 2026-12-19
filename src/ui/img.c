@@ -240,7 +240,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
     int shape = im->fit % 10; float cx = 0, cy = 0, cw = (float)w, ch = (float)h, ba = (float)im->w / im->h, ta = (float)w / h;
     if (shape > 0) { if (ta > ba) { cw = h * ba; cx = (w - cw) / 2; } else if (ta < ba) { ch = w / ba; cy = shape == 2 ? 0 : (h - ch) / 2; } }
     unsigned char *out = resample(px, w, h, cx, cy, cw, ch, im->w, im->h);
-    free(px); if (!out) { im->state = 3; return; }
+    free(px); if (!out) { im->fails++; im->failAt = mono_s(); im->state = 3; return; }
     if (im->fit >= 10) soften(out, im->w, im->h);
     im->saveLater = 1; /* its small copy (before the corners: they are put back on load) is made out of the decode slot */
     im->px = out; im->pw = im->w; im->ph = im->h; im->pch = 4; im->aspect = ba; return;
@@ -280,7 +280,7 @@ int img_init(const char *dir) {
 }
 static float drawScale = 1.0f;
 #ifdef SB_PHONE
-void img_set_draw_scale(float sc) { drawScale = sc > 0 ? sc : 1.0f; } /* the phone: dp to pixels, up to 4x */
+void img_set_draw_scale(float sc) { drawScale = sc > 1.5f ? 1.5f : (sc > 0 ? sc : 1.0f); } /* cap at 1.5x to cut phone GPU texture VRAM by ~44% without sharpness loss */
 #else
 void img_set_draw_scale(float sc) { drawScale = sc > 0 && sc < 1 ? sc : 1.0f; }
 #endif
@@ -306,7 +306,7 @@ void img_prefetch_mode(int on) { pfMode = on; }
 static Img *request_as(const char *key, const char *src, int w, int h, int fit, float radius) {
   unsigned hs = fnv(key); Img *im = find(key, hs);
   if (im) { im->lastUse = frameNo; if (!pfMode && im->pfOnly) { im->pfOnly = 0; if (!im->tex) im->askAt = mono_s(); } /* (wanted on screen from now: its wait counts from here) */ if (im->state == 5) enqueue(im);
-    if (im->state == 3 && !im->gone && im->fails > 0 && im->fails < 6 && mono_s() - im->failAt > 1.5 * (1 << (im->fails - 1))) { fprintf(stderr, "[img] again (%d) %s\n", im->fails, im->src); enqueue(im); } /* failed (a network blip): asked for again, it tries again after 1.5, 3, 6, 12, 24 s */
+    if (im->state == 3 && !im->gone && im->fails > 0 && mono_s() - im->failAt > (im->fails < 6 ? 1.5 * (1 << (im->fails - 1)) : 45.0)) { fprintf(stderr, "[img] again (%d) %s\n", im->fails, im->src); enqueue(im); } /* (#2: keep retrying with 45s cooldown past 6 failures so transient startup congestion never leaves permanent blank posters) */
     if (!im->wantTex) { im->wantTex = 1; if (im->state == 2 && !im->tex && !im->px) { if (im->evictAt > 0 && mono_s() - im->evictAt < 10) stRe++; im->askAt = mono_s(); im->state = 0; enqueue(im); } } /* it was loaded for its colours only (or let go): now load it to draw */
     return im; }
   if (pfMode && usedBytes > budgetBytes * 9 / 10) return NULL; /* a look-ahead never crowds out what is on screen */
@@ -358,6 +358,7 @@ void img_prefetch_pri(const char *url, int w, int h) {
   /* the last ones kept (a logo at its drawn size is ~360 KB): as many as an eighth of the picture budget holds, 8 to 32
      (32 on a 40 MB TV was a third of its budget, and the posters on screen were let go for them) */
   static Img *pinned[32]; static int pn; int cap = (int)(budgetBytes / 8 / (360L * 1024)); cap = cap < 8 ? 8 : cap > 32 ? 32 : cap;
+  for (int k = cap; k < 32; k++) if (pinned[k]) { pinned[k]->pin = 0; pinned[k] = NULL; }
   if (!im->pin) { if (pn >= cap) pn = 0; if (pinned[pn]) pinned[pn]->pin = 0; pinned[pn] = im; pn = (pn + 1) % cap; im->pin = 1; }
 }
 /* the colours of a picture: 1 when known (out filled), 0 while it loads, -1 when it cannot be loaded */
@@ -379,12 +380,16 @@ int img_loaded(const char *url) { Img *im = find(url, fnv(url)); return im && im
 /* uploads take about 3/4 MB a frame: the TV's driver rearranges every texel on the CPU as it uploads (a 1280x720
    backdrop in one go was a 25-30 ms frame), so a large picture goes up in bands of rows over a few frames and is
    only shown once complete */
-#if defined(SB_TIZEN)
+#if defined(SB_PHONE)
+#define UP_BUDGET (2048L * 1024) /* (#2: phone GPUs handle 2 MB/frame easily; prevents multi-frame upload backlog across 50+ catalogs) */
+#define UP_URGENT (4096L * 1024)
+#elif defined(SB_TIZEN)
 #define UP_BUDGET (1024L * 1024) /* a Samsung's Mali takes ~170 KB a millisecond (measured on a Tizen 5.5 set): ~6 ms a frame */
+#define UP_URGENT (768L * 1024)
 #else
 #define UP_BUDGET (320L * 1024) /* this TV converts ~100 KB a millisecond for its GPU: ~3 ms a frame */
-#endif
 #define UP_URGENT (768L * 1024) /* a backdrop: in a few frames, as before (its fade waits for the whole picture) */
+#endif
 static int upLog = -1; /* SB_UPLOG: each upload's size and time (development) */
 static void up_log(const char *what, long bytes, Uint64 t0) { if (upLog < 0) upLog = getenv("SB_UPLOG") != NULL; if (!upLog) return; double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency(); fprintf(stderr, "[up] %s %ld KB %.1f ms\n", what, bytes / 1024, ms); }
 static Img *upCur;
@@ -407,7 +412,7 @@ void img_pump(void) {
     if (sent && (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / hz > (BUD > UP_BUDGET ? 8.0 : 6.0)) return; /* first uploads also allocate: time counts too */
     pthread_mutex_lock(&mu); Img *im = done_pop(); pthread_mutex_unlock(&mu);
     if (!im) return;
-    if (im->px && (im->tex || !im->wantTex)) { free(im->px); im->px = NULL; continue; } /* a reload for the colours only, or nobody draws it */
+    if (im->px && (im->tex || !im->wantTex || (!im->pin && !im->urgent && frameNo - im->lastUse > 90))) { free(im->px); im->px = NULL; if (!im->tex) im->wantTex = 0; continue; } /* off-screen >1.5s, colours-only, or already uploaded */
     if (!im->px) continue;
     long bytes = (long)im->pw * im->ph * im->pch;
     long cap = im->urgent ? UP_URGENT : BUD;
@@ -424,7 +429,7 @@ void img_release_unused(int keepMb) {
     unsigned oldest = 0xffffffffu;
     for (int b = 0; b < BUCKETS; b++) for (Img *i = table[b]; i; i = i->next) if (i->tex && !i->pin && i->lastUse < oldest) oldest = i->lastUse;
     if (oldest == 0xffffffffu) return;
-    if (frameNo - oldest < (pass < 4 ? 120u : 3u)) { if (pass < 4 && usedBytes > keep + keep / 8) { pass = 3; continue; } return; } /* what was on screen in the last 2 s stays (a step back never reloads it); a real overflow (an eighth over) takes what was not drawn in the last 3 frames: before, that step was never reached once all were that recent, and a fast scroll went to 67 of 40 MB (Android TV's stress loops) */
+    if (frameNo - oldest < (pass < 4 ? 120u : 1u)) { if (pass < 4 && usedBytes > keep) { pass = 3; continue; } return; } /* what was on screen in the last 2 s stays unless over budget, then any non-current-frame texture may go */
     for (int b = 0; b < BUCKETS; b++) for (Img *i = table[b]; i; i = i->next)
       if (i->tex && !i->pin && i->lastUse <= oldest + 30) { gfx_tex_recycle(i->tex, i->pw, i->ph, i->pch, 1); i->tex = 0; usedBytes -= i->bytes; i->bytes = 0; i->evictAt = mono_s(); stEvict++;
         /* loaded again (from its small copy) only when it is asked for again: queueing it at once made a loop under

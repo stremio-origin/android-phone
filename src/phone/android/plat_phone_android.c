@@ -21,6 +21,7 @@
 #include "core/keys.h"
 #include "core/video.h"
 #include "core/applog.h"
+#include "core/store.h"
 #include <SDL2/SDL_timer.h>
 #include "phone/phone.h"
 
@@ -147,10 +148,27 @@ int pplat_progress(char *key, int cap, double *pos, double *dur, int *state) {
    TV player's own controls draw over it. Its state is read once a frame (video_pump). ---- */
 static jmethodID vm(const char *name, const char *sig) { return sm(env(), name, sig); }
 
-static struct { long long st, pos, dur, buf, w, h, live; int stuck; } V; static char vErr[96]; static int surfW = 1, surfH = 1, vHasMedia; static double seekTo = -1; static Uint32 seekAt;
+static struct { long long st, pos, dur, buf, w, h, live; int stuck, dv; } V; static char vErr[96]; static int surfW = 1, surfH = 1, vHasMedia; static double seekTo = -1; static Uint32 seekAt;
+static int dvHint; /* the stream now loading says Dolby Vision (from the shared player's stream name, on a DV-capable phone) */
+void video_dolby_hint(int on) { dvHint = on != 0; }
+int video_dolby_wanted(void) { return dvHint; } /* (the stream's name already asked for the platform Dolby Vision player) */
 static void vcall(const char *name) { JNIEnv *e = env(); jmethodID m = vm(name, "()V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m); }
 int video_init(const char *appId) { (void)appId; return 1; }
-void video_load(const char *url) { fprintf(stderr, "[video] load %.160s\n", url); JNIEnv *e = env(); jmethodID m = vm("vLoad", "(Ljava/lang/String;Ljava/lang/String;J)V"); if (!m) return;
+void pplat_audio_mode(int mode) { JNIEnv *e = env(); jmethodID m = vm("vAudioMode", "(I)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jint)mode); }
+void pplat_set_cache(int ms) { JNIEnv *e = env(); jmethodID m = vm("vSetCache", "(I)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jint)ms); }
+void pplat_net_stats(long long *bps, int *bufPct, int *cacheMs) {
+  if (bps) *bps = 0; if (bufPct) *bufPct = 0; if (cacheMs) *cacheMs = 1500;
+  if (!vHasMedia) return;
+  JNIEnv *e = env(); static jmethodID m; if (!m) m = vm("vNetStats", "()[J"); if (!m) return;
+  jlongArray a = (*e)->CallStaticObjectMethod(e, cls(e), m); if (!a) return;
+  jlong v[3] = { 0, 0, 1500 }; jsize n = (*e)->GetArrayLength(e, a); (*e)->GetLongArrayRegion(e, a, 0, n < 3 ? n : 3, v); (*e)->DeleteLocalRef(e, a);
+  if (bps) *bps = v[0]; if (bufPct) *bufPct = (int)v[1]; if (cacheMs) *cacheMs = (int)v[2];
+}
+void video_load(const char *url) { fprintf(stderr, "[video] load %.160s\n", url);
+  { const char *am = store_get("audioMode", "off"); pplat_audio_mode(!strcmp(am, "night") ? 2 : !strcmp(am, "dialogue") ? 1 : 0);
+    const char *cm = store_get("netCacheMs", "auto"); pplat_set_cache(!strcmp(cm, "auto") ? 0 : atoi(cm)); }
+  JNIEnv *e = env(); jmethodID m = vm("vLoad", "(Ljava/lang/String;Ljava/lang/String;J)V"); if (!m) return;
+  { jmethodID md = vm("vDolby", "(Z)V"); if (md) (*e)->CallStaticVoidMethod(e, cls(e), md, (jboolean)(dvHint != 0)); } /* (Dolby Vision -> the platform player when this phone has a DV screen and decoder) */
   const char *h = ""; /* a stream's own headers go through the app's local proxy (core/hproxy.c), as on the TV */
   jstring a = js(e, url), b = js(e, h); (*e)->CallStaticVoidMethod(e, cls(e), m, a, b, (jlong)0); (*e)->DeleteLocalRef(e, a); (*e)->DeleteLocalRef(e, b);
   memset(&V, 0, sizeof V); V.st = 1; vErr[0] = 0; vHasMedia = 1; seekTo = -1; }
@@ -215,14 +233,17 @@ int video_snap_take(unsigned char *rgba, int cap, int *w, int *h) { JNIEnv *e = 
 void video_drag(float tx, float ty, float k) { JNIEnv *e = env(); jmethodID m = vm("vDrag", "(FFF)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jfloat)tx, (jfloat)ty, (jfloat)k); }
 void video_pinch(float k) { JNIEnv *e = env(); jmethodID m = vm("vPinch", "(F)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jfloat)k); }
 void video_pinch_end(float k, char *out, size_t cap) { JNIEnv *e = env(); jmethodID m = vm("vPinchEnd", "(F)Ljava/lang/String;"); out[0] = 0; if (m) jstr_copy(e, (jstring)(*e)->CallStaticObjectMethod(e, cls(e), m, (jfloat)k), out, cap); }
-void video_size_mode(const char *mode) { JNIEnv *e = env(); jmethodID m = vm("vAspect", "(Ljava/lang/String;F)V"); if (!m) return; jstring a = js(e, mode); (*e)->CallStaticVoidMethod(e, cls(e), m, a, (jfloat)0); (*e)->DeleteLocalRef(e, a); }
+void video_size_mode(const char *mode) {
+  extern float sb_layout_w, sb_layout_h;
+  if (mode && strcmp(mode, "fit") != 0) { ph_vid_rect[0] = 0; ph_vid_rect[1] = 0; ph_vid_rect[2] = sb_layout_w; ph_vid_rect[3] = sb_layout_h; } /* (#12: keep ph_vid_rect fresh on fill/zoom) */
+  JNIEnv *e = env(); jmethodID m = vm("vAspect", "(Ljava/lang/String;F)V"); if (!m) return; jstring a = js(e, mode); (*e)->CallStaticVoidMethod(e, cls(e), m, a, (jfloat)0); (*e)->DeleteLocalRef(e, a); }
 int video_audio_unsupported(void) { return 0; }
 static int vPic; int video_has_picture(void) { return vPic; } /* (a video output exists, or its size is known: a stream with sound alone has none) */
 int video_partial_plane(void) { return 1; }
 void video_pump(void) {
   JNIEnv *e = env(); static jmethodID m; if (!m) m = vm("vPoll", "()[J"); if (!m || !vHasMedia) return;
-  jlongArray a = (*e)->CallStaticObjectMethod(e, cls(e), m); if (!a) return; jlong v[9] = { 0 }; jsize an = (*e)->GetArrayLength(e, a); (*e)->GetLongArrayRegion(e, a, 0, an < 9 ? an : 9, v); (*e)->DeleteLocalRef(e, a);
-  V.st = v[0]; V.dur = v[2]; V.w = v[4]; V.h = v[5]; V.live = v[6]; vPic = (int)v[8];
+  jlongArray a = (*e)->CallStaticObjectMethod(e, cls(e), m); if (!a) return; jlong v[10] = { 0 }; jsize an = (*e)->GetArrayLength(e, a); (*e)->GetLongArrayRegion(e, a, 0, an < 10 ? an : 10, v); (*e)->DeleteLocalRef(e, a);
+  V.st = v[0]; V.dur = v[2]; V.w = v[4]; V.h = v[5]; V.live = v[6]; vPic = (int)v[8]; V.dv = an > 9 ? (int)v[9] : 0;
   /* the clock: libVLC tells the time a few times a second, a little unevenly; the player sees a smooth clock that follows
      it and never steps back while playing (a seek sets it). A real wait: libVLC's own time not moving for 0.9 s. */
   static long long raw = -1; static Uint32 rawAt, lastTick; static double clk; Uint32 nowT = SDL_GetTicks(); double fdt = lastTick ? (nowT - lastTick) / 1000.0 : 0; lastTick = nowT;
@@ -238,7 +259,7 @@ void video_pump(void) {
   if (V.st == 6 && !vErr[0]) { jmethodID me = vm("vError", "()Ljava/lang/String;"); if (me) jstr_copy(e, (*e)->CallStaticObjectMethod(e, cls(e), me), vErr, sizeof vErr); }
 }
 int video_edge_colors(uint32_t *out4) { (void)out4; return 0; } /* (the picture is on its own surface under the app: the channel's colours light its box) */
-int video_hdr(char *out, int cap) { if (cap > 0) out[0] = 0; return 0; } /* Media3 picks the HDR path itself */
+int video_hdr(char *out, int cap) { if (cap > 0) out[0] = 0; if (V.dv && cap > 0) { snprintf(out, (size_t)cap, "Dolby Vision"); return 1; } return 0; } /* (Dolby Vision when the platform player runs it; else the stream's own name says) */
 /* this process: resident and swapped out, from /proc/self/status */
 void plat_mem_self(int *rssMb, int *swapMb) { *rssMb = *swapMb = -1; FILE *f = fopen("/proc/self/status", "r"); if (!f) return; char l[160];
   while (fgets(l, sizeof l, f)) { if (!strncmp(l, "VmRSS:", 6)) *rssMb = atoi(l + 6) / 1024; else if (!strncmp(l, "VmSwap:", 7)) *swapMb = atoi(l + 7) / 1024; } fclose(f); }
@@ -257,6 +278,7 @@ void video_ss_tick(void) {} /* (the TV's screen saver: a phone keeps its screen 
 static int fullOn; int pplat_fullscreen_on(void) { return fullOn; }
 int pplat_held(void) { JNIEnv *e = env(); static jmethodID m; if (!m) m = vm("vHeld", "()I"); return m ? (int)(*e)->CallStaticIntMethod(e, cls(e), m) : -1; } /* 1 upright, 0 sideways, -1 not known */
 void pplat_fullscreen(int on) { fullOn = on != 0; JNIEnv *e = env(); jmethodID m = vm("vFull", "(Z)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jboolean)(on != 0)); }
+void pplat_orient_mode(int mode) { JNIEnv *e = env(); jmethodID m = vm("vOrient", "(I)V"); if (m) (*e)->CallStaticVoidMethod(e, cls(e), m, (jint)mode); }
 
 /* downloads: the network now, and where files can go ("kind\tpath\tfree bytes" lines) */
 int pplat_on_wifi(void) { JNIEnv *e = env(); jmethodID m = sm(e, "onWifi", "()Z"); return m ? (*e)->CallStaticBooleanMethod(e, cls(e), m) : 1; }
@@ -279,6 +301,19 @@ void pplat_dl_finished(const char *title, const char *text) { void pplat_dl_fini
 void pplat_dl_finished2(const char *title, const char *text, const char *art) { JNIEnv *e = env(); jmethodID m = vm("dlFinished", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"); if (!m) return; jstring a = js(e, title), b = js(e, text), c = js(e, art); (*e)->CallStaticVoidMethod(e, cls(e), m, a, b, c); (*e)->DeleteLocalRef(e, a); (*e)->DeleteLocalRef(e, b); (*e)->DeleteLocalRef(e, c); }
 void pplat_ask_notifications(void) { static int asked; if (asked) return; asked = 1; vcall("askNotifications"); }
 int pplat_take_open_downloads(void) { JNIEnv *e = env(); jmethodID m = vm("takeOpenDownloads", "()Z"); return m ? (*e)->CallStaticBooleanMethod(e, cls(e), m) : 0; }
+int pplat_take_trakt_code(char *out, size_t cap) {
+  if (out && cap) out[0] = 0;
+  JNIEnv *e = env(); jmethodID m = sm(e, "takeTraktCode", "()Ljava/lang/String;"); if (!m) return 0;
+  jstring s = (jstring)(*e)->CallStaticObjectMethod(e, cls(e), m);
+  if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionClear(e); return 0; }
+  if (!s) return 0;
+  const char *u = (*e)->GetStringUTFChars(e, s, NULL);
+  int ok = 0;
+  if (u && *u && out && cap) { snprintf(out, cap, "%s", u); ok = 1; }
+  if (u) (*e)->ReleaseStringUTFChars(e, s, u);
+  (*e)->DeleteLocalRef(e, s);
+  return ok;
+}
 
 /* an Android TV's own remote (Google's): open our app on it, pair once with the code it shows (AtvRemote.java). They
    block: the cast thread calls them */

@@ -191,7 +191,7 @@ static void rq_face(int i, float px, float py, float pw, float ph, float dx, flo
       if (gs) cJSON_ArrayForEach(g, gs) if (cJSON_IsString(g) && ng < 2) { snprintf(gn + strlen(gn), sizeof gn - strlen(gn), "%s%s", ng ? ", " : "", g->valuestring); ng++; }
       if (*rt) snprintf(line, sizeof line, "\xe2\x98\x85 %s", rt); if (*yr) snprintf(line + strlen(line), sizeof line - strlen(line), "%s%.4s", line[0] ? "  \xc2\xb7  " : "", yr); if (gn[0]) snprintf(line + strlen(line), sizeof line - strlen(line), "%s%s", line[0] ? "  \xc2\xb7  " : "", gn);
       snprintf(ds, sizeof ds, "%s", js_str(mt, "description", "")); }
-    if (ds[0]) { ldesc = 3; fb -= 3 * 30; text_draw_wrapped(ds, px + pw / 2, fb + 4, pw - 48, 3, F_SMALL - 2, 500, WHITE_A(200), 0, ALIGN_CENTER, 30); } /* (a few words of its story) */
+    if (ds[0]) { ldesc = 3; float padX = 16.0f, padY = 10.0f, lh0 = 30.0f; int nl0 = text_wrap_count(ds, pw - 48 - 2 * padX, 3, F_SMALL - 2, 500, 0); if (nl0 < 1) nl0 = 1; float bh = nl0 * lh0 + padY * 2 - 2.0f; fb -= bh + 4.0f; gfx_rrect(px + 20, fb, pw - 40, bh, 16, RGBA(10, 10, 18, 164)); gfx_ring(px + 20, fb, pw - 40, bh, 16, 1, WHITE_A(30)); text_draw_wrapped(ds, px + pw / 2, fb + padY, pw - 48 - 2 * padX, 3, F_SMALL - 2, 500, WHITE_A(238), 0, ALIGN_CENTER, lh0); } /* (a few words of its story in a readable frosted pill) */
     if (line[0]) { fb -= 40; text_draw(line, px + pw / 2, fb + 4, F_SMALL - 1, 700, WHITE_A(235), 0, pw - 40, ALIGN_CENTER); } /* (rating, year, genres) */
     (void)ldesc; fb -= 12;
     char lu[300]; sb_logo_of(&rq[i], lu, sizeof lu); float asp = 0, mw = pw - 70, mh = ph * 0.15f; GLuint lt = lu[0] ? img_get(lu, (int)mw, (int)mh, &asp) : 0;

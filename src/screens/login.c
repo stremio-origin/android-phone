@@ -196,11 +196,13 @@ static void draw(void) {
 }
 void login_loading_draw(double since, float a) {
   if (a <= 0.004f) return; gfx_opacity_push(a);
-  { static XLine xl; static WlSlot ws; /* a light line over it while a big library comes in (core/waitlines): the same place, nothing moves */
-    xline_draw_w(&xl, xline_wait(&ws, (unsigned)(since * 1000), T("Signed in! Loading…"), 1, WL_SIGNIN, WL_ACT_NONE, 0), SB_W / 2, SB_H / 2 - 44, 32, 700, 0, WHITE_A(255), 0, ALIGN_CENTER); }
-  float ly = SB_H / 2 - 44 + text_line_height(32) + 28, lx = SB_W / 2 - 190; gfx_rrect(lx, ly, 380, 4, 2, WHITE_A(31));
-  gfx_clip_push(lx, ly, 380, 4); float ph = fmodf((float)(app_now() - since) / 1.25f, 1), p = ease_apply(EASE_IN_OUT, ph), sx = lx + 380 * 0.42f * (-1 + 3.4f * p);
-  gfx_rrect_h(sx, ly, 380 * 0.21f, 4, 2, col_alpha(ACC2, 0), ACC2); gfx_rrect_h(sx + 380 * 0.21f, ly, 380 * 0.21f, 4, 2, ACC2, col_alpha(ACC2, 0)); gfx_clip_pop();
+  static XLine xl, xlF; static WlSlot ws; const char *flv = "";
+  float y0 = SB_H / 2 - 64; /* the real line stays, the light line sits under it in a quieter voice */
+  const char *msg = xline_wait2(&ws, (unsigned)(since * 1000), T("Signed in! Loading…"), 1, WL_SIGNIN, WL_ACT_NONE, 0, &flv);
+  xline_draw_w(&xl, msg, SB_W / 2, y0, 32, 700, 0, WHITE_A(255), SB_W - 120, ALIGN_CENTER);
+  xline_draw(&xlF, flv ? flv : "", SB_W / 2, y0 + text_line_height(32) + 4, 22, WHITE_A(172), SB_W - 140, ALIGN_CENTER);
+  float ly = y0 + text_line_height(32) + 4 + text_line_height(22) + 18, lx = SB_W / 2 - 190;
+  ui_loading_bar(lx, ly, 380, (float)fmod((app_now() - since) / 1.35, 1.0));
   gfx_opacity_pop();
 }
 Screen loginScreen = { enter, leave, key, tick, draw, NULL, NULL, text };

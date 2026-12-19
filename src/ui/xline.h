@@ -11,4 +11,6 @@ void xline_draw_w(XLine *x, const char *t, float tx, float y, int px, int weight
 /* the words for a waiting place: its real text, or a light loading line over it while it is calm (core/waitlines),
    with this device's clock, platform, make and language; the last 20 lines are shared by every place, in memory */
 const char *xline_wait(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge);
+/* the same, keeping the real text as the main line: it returns real and puts the light line (or "") in *flavor */
+const char *xline_wait2(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge, const char **flavor);
 #endif

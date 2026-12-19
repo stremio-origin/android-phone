@@ -95,6 +95,8 @@ static void ed_back(int a, int b) { (void)a; (void)b; ed_save_name(); if (W.edFr
 static void ed_field(int a, int b) { (void)a; (void)b; W.editing = 1; phone_keyboard(1); }
 static void ed_face(int g, int b) { (void)b; W.seed = face_starters[g]; if (!W.isNew) profiles_set_face(W.edId, W.seed, W.pal); pplat_haptic_k(HK_TICK, 0.5f); }
 static void ed_pal(int g, int b) { (void)b; W.pal = g; if (!W.isNew) profiles_set_face(W.edId, W.seed, W.pal); pplat_haptic_k(HK_TICK, 0.5f); }
+static void ed_kids(int a, int b) { (void)a; (void)b; const Profile *p = profiles_get(W.edId); if (!p) return; profiles_set_kids(W.edId, !p->kids); pplat_haptic_k(HK_TICK, 0.6f); }
+static void ed_move(int dir, int b) { (void)b; if (profiles_move(W.edId, dir)) { pplat_haptic_k(HK_TICK, 0.5f); } else pplat_haptic_k(HK_POP, 0.4f); }
 static void ed_lock(int a, int b) { (void)a; (void)b; if (W.isNew) { ed_save_name(); if (W.isNew) return; }
   if (profiles_locked(W.edId)) { profiles_set_pin(W.edId, NULL); pplat_haptic_k(HK_TICK, 0.6f); } else pin_open(W.edId, PIN_SET); }
 static void ed_del_down(int a, int b) { (void)a; (void)b; } /* (only a hold deletes: see the draw) */
@@ -192,6 +194,18 @@ static void draw_edit(float a) {
       if (g == W.pal) icon_draw("ph_check", cx - 18, ccy - 18, 36, col_alpha(BLACK_A(170), a)); gfx_scale_pop();
       hit_act(cx - cw / 2, ccy - r - gap / 2, cw, 2 * r + gap, ed_pal, g, 0); }
     y += rows * (2 * r + gap) + 24; }
+  /* Kids (a child's profile: adult-flagged catalogs and addons stay out) and Order (a place earlier or later) */
+  if (!W.isNew) { const Profile *kp = profiles_get(W.edId); float rw = SB_W - 2 * PAD, pk = press_k(PAD, y, rw, 96); int kid = kp && kp->kids;
+    gfx_rrect(PAD, y, rw, 96, 28, WHITE_A((int)((12 + 14 * pk) * a))); icon_draw("wn_people", PAD + 26, y + 26, 44, WHITE_A((int)(215 * a)));
+    text_draw(T("Kids"), PAD + 92, y + 48 - text_line_height(F_BODY) / 2.0f, F_BODY, 600, col_alpha(TXT, a), 0, rw - 240, ALIGN_START);
+    if (kid) { const char *kl = T("KIDS"); float kw = text_width(kl, F_TINY, 800, 0) + 18; gfx_rrect(PAD + rw - 26 - 84 - kw - 18, y + 34, kw, 28, 14, col_alpha(ACC, 0.24f)); text_draw(kl, PAD + rw - 26 - 84 - kw - 18 + kw / 2, y + 34 + (28 - text_line_height(F_TINY)) / 2, F_TINY, 800, ACC2, 0, 0, ALIGN_CENTER); }
+    switch_draw(PAD + rw - 26 - 84, y + 48 - 24, kid); hit_act(PAD, y, rw, 96, ed_kids, 0, 0); y += 96 + 24;
+    float pb = press_k(PAD, y, rw, 96);
+    gfx_rrect(PAD, y, rw, 96, 28, WHITE_A((int)((12 + 14 * pb) * a))); icon_draw("lib_sort", PAD + 26, y + 26, 44, WHITE_A((int)(215 * a)));
+    text_draw(T("Order"), PAD + 92, y + 48 - text_line_height(F_BODY) / 2.0f, F_BODY, 600, col_alpha(TXT, a), 0, rw - 240, ALIGN_START);
+    { float aw = 70, ay = y + 18, ah = 60, ax = PAD + rw - 26 - 2 * aw - 12; gfx_rrect(ax, ay, aw, ah, ah / 2, WHITE_A((int)(18 * a))); text_draw("\xe2\x80\xb9", ax + aw / 2, ay + ah / 2 - text_line_height(30) / 2, 30, 700, WHITE_A((int)(220 * a)), 0, 0, ALIGN_CENTER); hit_act(ax, ay, aw, ah, ed_move, -1, 0);
+      gfx_rrect(ax + aw + 12, ay, aw, ah, ah / 2, WHITE_A((int)(18 * a))); text_draw("\xe2\x80\xba", ax + aw + 12 + aw / 2, ay + ah / 2 - text_line_height(30) / 2, 30, 700, WHITE_A((int)(220 * a)), 0, 0, ALIGN_CENTER); hit_act(ax + aw + 12, ay, aw, ah, ed_move, 1, 0); }
+    y += 96 + 24; }
   /* Lock, and Delete (held) */
   if (!W.isNew) { float rw = SB_W - 2 * PAD, pk = press_k(PAD, y, rw, 96); int lk = profiles_locked(W.edId);
     gfx_rrect(PAD, y, rw, 96, 28, WHITE_A((int)((12 + 14 * pk) * a))); icon_draw(lk ? "pf_lock" : "pf_unlock", PAD + 26, y + 26, 44, WHITE_A((int)(215 * a)));

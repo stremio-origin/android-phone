@@ -2712,7 +2712,7 @@ static void st_content(Board *b, const SLay *L, float cx, float Y, float a, int 
   if (a <= 0.003f) return; int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, cat = L->cat; float ax = rtl ? cx + 380 : cx;
   text_draw_wrapped(L->confirm ? T("Reset everything?") : T(CAT_NAME[cat]), ax, Y + 62 - BL(32), 380, L->tl, 32, 600, WHITE_A((int)(250 * a)), 0, al, 40);
   if (L->confirm || cat == C_APPLY) text_draw_wrapped(T(L->confirm ? RESET_BODY : APPLY_BODY), ax, Y + L->bodyY, 380, L->bl, 24, 400, WHITE_A((int)(200 * a)), 0, al, 32);
-  if (!L->confirm && cat == C_TRAILERS) { int off = L->n > 1 && L->it[1].off; text_draw_wrapped(T("Where"), ax, Y + L->whereY, 380, L->wl, 24, 500, WHITE_A((int)((off ? 60 : 170) * a)), 0, al, 30);
+  if (!L->confirm && cat == C_TRAILERS) { int off = L->n > 2 && L->it[1].off && L->it[2].off; text_draw_wrapped(T("Where"), ax, Y + L->whereY, 380, L->wl, 24, 500, WHITE_A((int)((off ? 60 : 170) * a)), 0, al, 30);
     if (L->ntl) text_draw_wrapped(T("No trailer for this title"), ax, Y + L->ntY, 380, L->ntl, 24, 500, WHITE_A((int)(150 * a)), 0, al, 30); } /* (it still saves) */
   const char *kv = CAT_KEY[cat] ? st_kept(cat) : "";
   for (int i = 0; i < L->n; i++) { const SItem *t = &L->it[i]; if (t->kind == IK_SW) continue; float ia = a * (t->off ? 0.35f : 1); st_item_draw(b, cat, t, rtl ? cx + 380 - t->x - t->w : cx + t->x, Y + t->y, t->val && !strcmp(t->val, kv), rtl, ia); }

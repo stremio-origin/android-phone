@@ -10,6 +10,7 @@
 #include "ui/img.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
+#include "ui/glass.h"
 
 static void back_act(int a, int b) { (void)a; (void)b; app_back(); }
 static char titleFace[600]; /* the next title bar's face (a person's page): a round photo first in its pill, then the name */
@@ -121,8 +122,20 @@ float chip(float x, float y, const char *label, int on, HitFn act, int a, int b)
 }
 
 void spinner(float cx, float cy, float r) {
-  gfx_ring(cx - r, cy - r, 2 * r, 2 * r, r, 4, WHITE_A(36)); float a0 = fmodf((float)app_now() / 0.8f, 1) * 360;
-  for (int k = 0; k <= 14; k++) { float an = (a0 + k * 6.5f - 45) * (float)M_PI / 180; gfx_circle(cx + (r - 2) * sinf(an), cy - (r - 2) * cosf(an), 2.4f, ACC3); }
+  if (r <= 0.5f) return;
+  float mf = motion_factor(), tm = mf <= 0.0001f ? 0.0f : (float)app_now() / mf;
+  float th = fmaxf(2.0f, r * 0.26f);
+  float ph = fmodf(tm / 1.05f, 1.0f) * 6.2832f, pulse = 0.5f + 0.5f * sinf(ph);
+  gfx_ring(cx - r, cy - r, 2 * r, 2 * r, r, th, WHITE_A(32 + (int)(8 * pulse)));
+  int n = (int)(r * 1.5f); if (n < 14) n = 14; if (n > 36) n = 36;
+  float span = 2.35f, rr = r - th * 0.5f, rad = fmaxf(1.2f, th * 0.50f);
+  float ah = ph + span * 0.5f, hx = cx + cosf(ah) * rr, hy = cy + sinf(ah) * rr;
+  gfx_circle(hx, hy, rad * 4.6f, col_alpha(ACC2 | 0xff000000u, 0.055f + 0.030f * pulse));
+  gfx_circle(hx, hy, rad * 2.7f, col_alpha(ACC2 | 0xff000000u, 0.120f + 0.050f * pulse));
+  for (int i = 0; i < n; i++) { float u = (float)i / (float)(n - 1), an = ph - span * 0.5f + span * u;
+    gfx_circle(cx + cosf(an) * rr, cy + sinf(an) * rr, rad * (0.50f + 0.60f * u), col_alpha(ACC2 | 0xff000000u, 0.06f + 0.90f * u * u)); }
+  { float an = ph - span * 0.5f - 0.32f; gfx_circle(cx + cosf(an) * rr, cy + sinf(an) * rr, rad * 0.55f, col_alpha(ACC2 | 0xff000000u, 0.28f + 0.18f * pulse)); }
+  gfx_circle(hx, hy, rad * 1.12f, WHITE_A((int)(236 + 18 * pulse)));
 }
 
 void text_backspace(char *s) { size_t l = strlen(s); while (l && (s[l - 1] & 0xc0) == 0x80) l--; if (l) l--; s[l] = 0; }
@@ -220,9 +233,23 @@ void switch_draw(float x, float y, int on) {
   for (int i = 0; i < n; i++) if (fabsf(sw[i].x - x) < 4 && fabsf(sw[i].y - y) < 200 && sw[i].frame != app_frame()) { k = i; break; }
   if (k < 0) { k = n < 24 ? n++ : (int)(app_frame() % 24); sw[k].x = x; sw[k].y = y; sw[k].seen = 0; }
   if (!sw[k].seen || fabsf(sw[k].y - y) > 120) { tween_set(&sw[k].t, on); sw[k].seen = 1; } sw[k].x = x; sw[k].y = y; sw[k].frame = app_frame();
-  tween_to(&sw[k].t, on, 0.28f, EASE_OUT_BACK); tween_tick(&sw[k].t, phDt); float v = sw[k].t.v, c = clampf(v, 0, 1);
-  float w = 82, h = 46, d = h - 8, mid = 4 * c * (1 - c), kw = d + 14 * mid, kx = x + 4 + (w - 8 - kw) * clampf(v, -0.05f, 1.05f);
-  gfx_rrect(x, y, w, h, h / 2, col_mix(WHITE_A(50), ACC | 0xff000000u, c)); gfx_shadow(kx, y + 6, kw, d, d / 2, 8, BLACK_A(90)); gfx_rrect(kx, y + 4, kw, d, d / 2, WHITE_A(255)); }
+  tween_to(&sw[k].t, on, 0.22f, EASE_OUT_BACK); tween_tick(&sw[k].t, phDt); float v = sw[k].t.v, c = clampf(v, 0, 1);
+  float w = 82, h = 46, d = h - 8;
+  float st = sinf(3.14159265f * c), clear = st * st * (3.0f - 2.0f * st); /* Liquid Glass v3.4 clear-glass crossing droplet */
+  float kw = d * (1.0f + 0.54f * st), kh = d * (1.0f + 0.24f * st);
+  float kx = x + 4 + (w - 8 - kw) * clampf(v, -0.05f, 1.05f), ky = y + h * 0.5f - kh * 0.5f, kr = kh * 0.5f;
+  if (c > 0.05f) gfx_shadow(x, y + 2, w, h, h / 2, 14, col_alpha(ACC | 0xff000000u, 0.34f * c));
+  gfx_rrect(x, y, w, h, h / 2, col_mix(WHITE_A(50), ACC | 0xff000000u, c));
+  gfx_ring(x, y, w, h, h / 2, 1.0f, col_mix(WHITE_A(36), col_alpha(col_mix(ACC2 | 0xff000000u, WHITE_A(255), 0.35f), 0.72f), c));
+  gfx_shadow(kx, ky + 2 + 4 * clear, kw, kh, kr, 8 + 10 * clear, BLACK_A((int)(85 + 65 * clear)));
+  float frost = 1.0f - 0.72f * clear;
+  gfx_rrect(kx, ky, kw, kh, kr, WHITE_A((int)(255 * frost)));
+  if (clear > 0.02f) {
+    gfx_rrect_v(kx, ky, kw, kh, kr, WHITE_A((int)(64 * clear)), RGBA(255, 235, 219, (int)(40 * clear))); /* top sheen + warm caustic */
+    gfx_ring(kx, ky, kw, kh, kr, 2.2f, RGBA(31, 153, 255, (int)(88 * clear))); /* cyan prism bevel bounce */
+  }
+  gfx_rrect_v(kx + kw * 0.16f, ky + 2, kw * 0.68f, kh * 0.40f, kh * 0.20f, WHITE_A((int)(145 + 75 * clear)), WHITE_A(0));
+  gfx_ring(kx, ky, kw, kh, kr, 1.0f + 0.4f * clear, WHITE_A((int)(205 + 50 * clear))); }
 void meta_line_draw(const Item *it, float x, float y, int px, uint32_t color) { MetaParts mp; meta_prep(&mp, it->metaLine, NULL, NULL, px); meta_draw_p(&mp, x, y, color, ALIGN_START); }
 
 float ph_fit_px(const char *t, float px, int weight, float track, float maxW) { maxW *= 0.96f; /* (a little room: the drawn line is a few pixels wider than measured, and was then shortened) */ float w = text_width(t, (int)px, weight, track); if (w <= maxW || w <= 0) return px; float f = px * maxW / w; return f < px * 0.45f ? px * 0.45f : f; } /* (a long title in some languages: smaller, down to 45 %, before ever being cut) */

@@ -1,0 +1,648 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Stremio Origin — Google Drive Cloud Sync &amp; QR Pairing</title>
+<style>
+:root{--bg:#0b0a10;--card:#15131f;--card2:#1c192a;--bd:rgba(255,255,255,.1);--t:#f4f2fa;--m:#a6a0bc;--a:#8b6cff;--a2:#6c4cf5;--ok:#34d399;--warn:#fbbf24;--err:#f87171}
+*{box-sizing:border-box}
+body{margin:0;padding:20px 16px 48px;background:radial-gradient(1200px 600px at 50% -10%,rgba(139,108,255,.18),transparent 65%),var(--bg);color:var(--t);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+.wrap{max-width:600px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,var(--a),#4338ca);display:grid;place-items:center;font-weight:800;font-size:18px;box-shadow:0 8px 24px rgba(108,76,245,.35)}
+h1{font-size:20px;margin:0;letter-spacing:-.2px}
+.sub{color:var(--m);font-size:13px;margin:2px 0 0}
+.lang{background:var(--card);border:1px solid var(--bd);color:var(--t);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600;cursor:pointer}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:18px;margin-bottom:14px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(139,108,255,.18);color:#c4b5fd;border:1px solid rgba(139,108,255,.35);margin-bottom:10px}
+.badge.ok{background:rgba(52,211,153,.14);color:var(--ok);border-color:rgba(52,211,153,.32)}
+h2{font-size:17px;margin:0 0 8px}
+p{margin:0 0 12px;color:var(--m);font-size:14px}
+.step-num{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:999px;background:var(--a2);color:#fff;font-size:13px;font-weight:700;margin-right:8px;vertical-align:middle}
+label{display:block;font-size:13px;color:var(--m);margin:10px 0 5px;font-weight:600}
+input[type=text],input[type=url]{width:100%;padding:13px 14px;border-radius:12px;border:1.5px solid var(--bd);background:var(--card2);color:var(--t);font:15px/1.3 inherit;outline:none}
+input:focus{border-color:var(--a)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button,.btn{appearance:none;border:0;border-radius:12px;padding:13px 16px;font:600 15px/1.2 inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;transition:transform .08s,opacity .15s}
+button:active,.btn:active{transform:scale(.98)}
+.primary{background:linear-gradient(135deg,var(--a),var(--a2));color:#fff;width:100%;box-shadow:0 8px 20px rgba(108,76,245,.32)}
+.secondary{background:var(--card2);color:var(--t);border:1px solid var(--bd);flex:1;min-width:130px}
+.ghost{background:transparent;color:var(--m);border:1px solid var(--bd);padding:9px 12px;font-size:13px}
+.kv{background:var(--card2);border:1px solid var(--bd);border-radius:12px;padding:11px 13px;margin:8px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all;color:#e5e2f3}
+.kv-head{display:flex;justify-content:space-between;align-items:center;font-family:inherit;font-size:12px;color:var(--m);margin-bottom:4px}
+.list{margin:8px 0 12px;padding-left:20px;color:var(--m);font-size:14px}
+.list li{margin:6px 0}
+.list strong{color:var(--t)}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(16px);background:#201c31;color:#fff;border:1px solid rgba(139,108,255,.5);padding:10px 16px;border-radius:999px;font-size:14px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;box-shadow:0 10px 28px rgba(0,0,0,.5);z-index:99;max-width:92vw;text-align:center}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.note{font-size:12.5px;color:var(--m);background:rgba(52,211,153,.08);border:1px solid rgba(52,211,153,.22);border-radius:12px;padding:10px 12px;margin-top:12px}
+.warn{font-size:12.5px;color:#fde68a;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.25);border-radius:12px;padding:10px 12px;margin-top:10px}
+details{margin-top:10px}
+summary{cursor:pointer;font-size:13px;color:#c4b5fd;font-weight:600}
+pre{background:#0d0b14;border:1px solid var(--bd);border-radius:12px;padding:12px;overflow:auto;max-height:240px;font-size:11.5px;line-height:1.45;color:#cbd5e1;margin:8px 0 0}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">S</div>
+      <div>
+        <h1>Stremio Origin Cloud Sync</h1>
+        <div class="sub" data-i="subtitle">Google Drive &amp; QR Pairing Companion</div>
+      </div>
+    </div>
+    <button id="langBtn" class="lang" type="button">HU</button>
+  </header>
+
+  <!-- MODE A: QR PAIRING VIEW (when opened with #u=...&c=...) -->
+  <section id="pairView" class="hidden">
+    <div class="card">
+      <div class="badge ok" id="pairBackend">Google Drive</div>
+      <h2 data-i="pairTitle">Sync Pairing Ready</h2>
+      <p data-i="pairDesc">Copy this pairing link and tap <strong>Paste pairing QR / link</strong> in Stremio Origin (Android Phone: Settings &rarr; Cloud sync, or LG TV: Settings &rarr; About &rarr; Cloud sync).</p>
+
+      <button id="copyPairBtn" class="primary" type="button" data-i="copyPair">Copy Pairing Link (1-Tap Paste)</button>
+
+      <div class="kv">
+        <div class="kv-head"><span data-i="lblUrl">Cloud Sync URL</span><button class="ghost" type="button" id="copyUrlBtn" data-i="copy">Copy</button></div>
+        <div id="pairUrl"></div>
+      </div>
+
+      <div class="kv">
+        <div class="kv-head">
+          <span data-i="lblCode">Secret Sync Code</span>
+          <div>
+            <button class="ghost" type="button" id="revealBtn" data-i="show">Show</button>
+            <button class="ghost" type="button" id="copyCodeBtn" data-i="copy">Copy</button>
+          </div>
+        </div>
+        <div id="pairCode"></div>
+      </div>
+
+      <div class="note" data-i="privacyNote">Privacy: Your URL and sync code are stored only in the browser URL hash (#...) and are never sent to GitHub Pages servers.</div>
+      <div class="row" style="margin-top:14px">
+        <button id="openWizardBtn" class="secondary" type="button" data-i="openWizard">Open Google Drive Setup Wizard</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- MODE B: GOOGLE DRIVE 60-SECOND SETUP WIZARD -->
+  <section id="wizardView">
+    <div class="card">
+      <div class="badge">Google Drive &middot; 100% Free &middot; Zero Docker</div>
+      <h2><span class="step-num">1</span><span data-i="s1Title">Copy the Google Drive Script</span></h2>
+      <p data-i="s1Desc">Stores your synced settings in your own private Google Drive folder (<code>StremioOriginSync</code>). No VPS, no Docker, no expiring OAuth tokens.</p>
+      <div class="row">
+        <button id="copyGsBtn" class="primary" type="button" data-i="copyGs">Copy Code.gs</button>
+        <a class="btn secondary" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener" data-i="openGas">Open script.google.com &nearr;</a>
+      </div>
+      <details>
+        <summary data-i="previewCode">Preview Code.gs</summary>
+        <pre id="gsPreview"></pre>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2><span class="step-num">2</span><span data-i="s2Title">Deploy as Web App (30 seconds)</span></h2>
+      <ol class="list" id="s2List">
+        <li>In Google Apps Script, select all existing text, <strong>paste Code.gs</strong>, and press <strong>Save</strong>.</li>
+        <li>Click <strong>Deploy &rarr; New deployment</strong>, then click the gear icon &rarr; <strong>Web app</strong>.</li>
+        <li>Set <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>, then click <strong>Deploy</strong>.</li>
+        <li>Authorize Drive access once (if Google shows a warning: <em>Advanced &rarr; Go to Untitled project</em>), then copy the <strong>Web app URL</strong> ending in <code>/exec</code>.</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h2><span class="step-num">3</span><span data-i="s3Title">Create Pairing Link for TV &amp; Phone</span></h2>
+      <p data-i="s3Desc">Paste your deployed Google Drive <code>/exec</code> URL below (or enter <code>github</code> for GitHub Secret Gist) and generate a secret Sync Code.</p>
+
+      <label for="wizUrl" data-i="lblUrl">Cloud Sync URL</label>
+      <input id="wizUrl" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/.../exec">
+
+      <label for="wizCode" data-i="lblCode">Secret Sync Code</label>
+      <input id="wizCode" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. ABCD-EFGH-JKLM">
+
+      <div class="row">
+        <button id="genCodeBtn" class="secondary" type="button" data-i="genCode">Generate Random Code</button>
+        <button id="useGistBtn" class="secondary" type="button" data-i="useGist">Use GitHub Gist</button>
+      </div>
+
+      <div id="wizOut" class="hidden" style="margin-top:14px">
+        <div class="kv">
+          <div class="kv-head"><span data-i="pairLinkLbl">Ready-to-paste Pairing Link</span></div>
+          <div id="wizLink"></div>
+        </div>
+        <button id="copyWizLinkBtn" class="primary" type="button" data-i="copyWizLink">Copy Pairing Link (Paste in App / TV)</button>
+        <div class="row">
+          <a id="healthBtn" class="btn secondary" href="#" target="_blank" rel="noopener" data-i="testUrl">Test Web App URL &nearr;</a>
+        </div>
+        <div class="note" data-i="wizNext">Next: Paste this link into Android Phone (Settings &rarr; Cloud sync &rarr; Paste pairing QR / link) or LG TV (Settings &rarr; About &rarr; Cloud sync &rarr; scan QR &rarr; Paste Pairing Link).</div>
+      </div>
+      <div id="wizErr" class="warn hidden"></div>
+    </div>
+  </section>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+const CODE_GS = `/**
+ * Stremio Origin — Google Drive Cloud Settings Sync (Google Apps Script Web App)
+ *
+ * 100% Cloud-Hosted on Google's infrastructure — stores your synced settings directly
+ * in YOUR own Google Drive (folder: "StremioOriginSync").
+ * Zero Docker, zero VPS, zero OAuth token expiration, 100% free!
+ */
+
+const FOLDER_NAME = "StremioOriginSync";
+const MAX_KEYS = 200;
+const VAULT_RE = /^[a-f0-9]{16,64}$/;
+const KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function jsonOut(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function sha256Hex(str) {
+  const bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    str,
+    Utilities.Charset.UTF_8
+  );
+  return bytes
+    .map(function (b) {
+      const v = b < 0 ? b + 256 : b;
+      return (v < 16 ? "0" : "") + v.toString(16);
+    })
+    .join("");
+}
+
+function timingSafeEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function getSyncFolder() {
+  const it = DriveApp.getFoldersByName(FOLDER_NAME);
+  if (it.hasNext()) return it.next();
+  return DriveApp.createFolder(FOLDER_NAME);
+}
+
+function getVaultFile(folder, vaultId) {
+  const name = "vault-" + vaultId + ".json";
+  const it = folder.getFilesByName(name);
+  return it.hasNext() ? it.next() : null;
+}
+
+function readVault(folder, vaultId) {
+  const f = getVaultFile(folder, vaultId);
+  if (!f) return null;
+  try {
+    return JSON.parse(f.getBlob().getDataAsString("UTF-8"));
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeVault(folder, vaultId, data) {
+  const name = "vault-" + vaultId + ".json";
+  const json = JSON.stringify(data);
+  const f = getVaultFile(folder, vaultId);
+  if (f) {
+    f.setContent(json);
+  } else {
+    folder.createFile(name, json, MimeType.PLAIN_TEXT);
+  }
+}
+
+function sanitizeKeys(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  let count = 0;
+  const entries = Object.keys(raw);
+  for (let i = 0; i < entries.length && count < MAX_KEYS; i++) {
+    const k = entries[i];
+    if (!KEY_RE.test(k)) continue;
+    const v = raw[k];
+    if (!Array.isArray(v) || v.length < 3) continue;
+    const val = typeof v[0] === "string" ? v[0] : "";
+    const ts = Number(v[1]);
+    const dev = typeof v[2] === "string" ? v[2].slice(0, 40) : "";
+    if (val.length > 256 || !isFinite(ts) || ts < 0) continue;
+    out[k] = [val, Math.floor(ts), dev];
+    count++;
+  }
+  return out;
+}
+
+function isNewer(aTs, aDev, bTs, bDev) {
+  return aTs > bTs || (aTs === bTs && String(aDev || "") > String(bDev || ""));
+}
+
+function doGet(e) {
+  return jsonOut({
+    ok: true,
+    service: "stremio-origin-sync",
+    backend: "google-drive",
+    version: 1,
+  });
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+  } catch (err) {
+    return jsonOut({ ok: false, code: 503, error: "Sync busy, try again" });
+  }
+
+  try {
+    const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : "{}";
+    if (rawBody.length > 128 * 1024) {
+      return jsonOut({ ok: false, code: 413, error: "Payload too large" });
+    }
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch (err) {
+      return jsonOut({ ok: false, code: 400, error: "Malformed JSON" });
+    }
+
+    const op = String(body.op || "sync");
+    const vaultId = String(body.vaultId || "");
+    const token = String(body.token || "");
+
+    if (!VAULT_RE.test(vaultId)) {
+      return jsonOut({ ok: false, code: 400, error: "Invalid vault id" });
+    }
+    if (token.length < 16 || token.length > 128) {
+      return jsonOut({ ok: false, code: 401, error: "Missing auth token" });
+    }
+
+    const tokenHash = sha256Hex(token);
+    const folder = getSyncFolder();
+    const existing = readVault(folder, vaultId);
+
+    if (existing && !timingSafeEq(existing.tokenHash, tokenHash)) {
+      return jsonOut({ ok: false, code: 401, error: "Unauthorized" });
+    }
+
+    if (op === "pull") {
+      if (!existing) {
+        return jsonOut({ ok: false, code: 404, error: "Vault not found" });
+      }
+      return jsonOut({
+        ok: true,
+        v: 1,
+        rev: existing.rev || 1,
+        updatedAt: existing.updatedAt || 0,
+        keys: existing.keys || {},
+      });
+    }
+
+    if (op === "delete") {
+      const f = getVaultFile(folder, vaultId);
+      if (f) f.setTrashed(true);
+      return jsonOut({ ok: true, deleted: true });
+    }
+
+    if (op === "push") {
+      const keys = sanitizeKeys(body.keys);
+      const now = Math.floor(Date.now() / 1000);
+      const next = {
+        v: 1,
+        tokenHash: tokenHash,
+        rev: (existing ? existing.rev || 0 : 0) + 1,
+        updatedAt: now,
+        keys: keys,
+      };
+      writeVault(folder, vaultId, next);
+      return jsonOut({
+        ok: true,
+        v: 1,
+        rev: next.rev,
+        updatedAt: now,
+        pushed: Object.keys(keys).length,
+        pulled: 0,
+        keys: keys,
+      });
+    }
+
+    if (op === "sync") {
+      const incoming = sanitizeKeys(body.keys);
+      const merged = {};
+      if (existing && existing.keys) {
+        const ek = Object.keys(existing.keys);
+        for (let i = 0; i < ek.length; i++) merged[ek[i]] = existing.keys[ek[i]];
+      }
+
+      let pushed = 0;
+      let pulled = 0;
+      let changed = !existing;
+
+      const ik = Object.keys(incoming);
+      for (let i = 0; i < ik.length; i++) {
+        const k = ik[i];
+        const inEntry = incoming[k];
+        const cur = merged[k];
+        if (!cur || isNewer(inEntry[1], inEntry[2], cur[1], cur[2])) {
+          if (!cur || cur[0] !== inEntry[0] || cur[1] !== inEntry[1] || cur[2] !== inEntry[2]) {
+            merged[k] = inEntry;
+            pushed++;
+            changed = true;
+          }
+        }
+      }
+
+      const mk = Object.keys(merged);
+      for (let i = 0; i < mk.length; i++) {
+        const k = mk[i];
+        const cur = merged[k];
+        const inEntry = incoming[k];
+        if (!inEntry || isNewer(cur[1], cur[2], inEntry[1], inEntry[2])) {
+          if (!inEntry || cur[0] !== inEntry[0]) pulled++;
+        }
+      }
+
+      const now = Math.floor(Date.now() / 1000);
+      const rev = changed ? (existing ? existing.rev || 0 : 0) + 1 : existing.rev || 1;
+      const updatedAt = changed ? now : existing.updatedAt || now;
+
+      if (changed) {
+        writeVault(folder, vaultId, {
+          v: 1,
+          tokenHash: tokenHash,
+          rev: rev,
+          updatedAt: updatedAt,
+          keys: merged,
+        });
+      }
+
+      return jsonOut({
+        ok: true,
+        v: 1,
+        rev: rev,
+        updatedAt: updatedAt,
+        pushed: pushed,
+        pulled: pulled,
+        keys: merged,
+      });
+    }
+
+    return jsonOut({ ok: false, code: 400, error: "Unknown op" });
+  } finally {
+    lock.releaseLock();
+  }
+}`;
+
+const I18N = {
+  en: {
+    subtitle: "Google Drive & QR Pairing Companion",
+    pairTitle: "Sync Pairing Ready",
+    pairDesc: "Copy this pairing link and tap <strong>Paste pairing QR / link</strong> in Stremio Origin (Android Phone: Settings &rarr; Cloud sync, or LG TV: Settings &rarr; About &rarr; Cloud sync).",
+    copyPair: "Copy Pairing Link (1-Tap Paste)",
+    lblUrl: "Cloud Sync URL",
+    lblCode: "Secret Sync Code",
+    copy: "Copy",
+    show: "Show",
+    hide: "Hide",
+    privacyNote: "Privacy: Your URL and sync code are stored only in the browser URL hash (#...) and are never sent to GitHub Pages servers.",
+    openWizard: "Open Google Drive Setup Wizard",
+    s1Title: "Copy the Google Drive Script",
+    s1Desc: "Stores your synced settings in your own private Google Drive folder (<code>StremioOriginSync</code>). No VPS, no Docker, no expiring OAuth tokens.",
+    copyGs: "Copy Code.gs",
+    openGas: "Open script.google.com ↗",
+    previewCode: "Preview Code.gs",
+    s2Title: "Deploy as Web App (30 seconds)",
+    s2Items: [
+      "In Google Apps Script, select all existing text, <strong>paste Code.gs</strong>, and press <strong>Save</strong>.",
+      "Click <strong>Deploy &rarr; New deployment</strong>, then click the gear icon &rarr; <strong>Web app</strong>.",
+      "Set <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>, then click <strong>Deploy</strong>.",
+      "Authorize Drive access once (if Google shows a warning: <em>Advanced &rarr; Go to Untitled project</em>), then copy the <strong>Web app URL</strong> ending in <code>/exec</code>."
+    ],
+    s3Title: "Create Pairing Link for TV & Phone",
+    s3Desc: "Paste your deployed Google Drive <code>/exec</code> URL below (or enter <code>github</code> for GitHub Secret Gist) and generate a secret Sync Code.",
+    genCode: "Generate Random Code",
+    useGist: "Use GitHub Gist",
+    pairLinkLbl: "Ready-to-paste Pairing Link",
+    copyWizLink: "Copy Pairing Link (Paste in App / TV)",
+    testUrl: "Test Web App URL ↗",
+    wizNext: "Next: Paste this link into Android Phone (Settings &rarr; Cloud sync &rarr; Paste pairing QR / link) or LG TV (Settings &rarr; About &rarr; Cloud sync &rarr; scan QR &rarr; Paste Pairing Link).",
+    copied: "Copied to clipboard!",
+    codeGen: "Generated new Sync Code!",
+    errUrl: "Enter a valid https://... URL (e.g. Google Apps Script /exec) or github.",
+    errCode: "Sync Code must be at least 6 characters."
+  },
+  hu: {
+    subtitle: "Google Drive & QR párosító segéd",
+    pairTitle: "Szinkron párosítás kész",
+    pairDesc: "Másold ki a párosító linket, majd koppints a <strong>Párosító QR / link beillesztése</strong> gombra a Stremio Origin-ben (Android: Beállítások &rarr; Felhő szinkron, vagy LG TV: Beállítások &rarr; Névjegy &rarr; Felhő szinkron).",
+    copyPair: "Párosító link másolása (1 érintés)",
+    lblUrl: "Felhő szinkron URL",
+    lblCode: "Titkos szinkron kód",
+    copy: "Másolás",
+    show: "Mutat",
+    hide: "Elrejt",
+    privacyNote: "Adatvédelem: Az URL és a szinkron kód kizárólag a böngésző URL-hash (#...) részében marad, a GitHub Pages szerver sosem látja.",
+    openWizard: "Google Drive beállító varázsló megnyitása",
+    s1Title: "Másold ki a Google Drive szkriptet",
+    s1Desc: "A beállításaidat a saját Google Drive fiókodban tárolja (<code>StremioOriginSync</code> mappa). Nincs VPS, nincs Docker, nincs lejáró OAuth token.",
+    copyGs: "Code.gs másolása",
+    openGas: "script.google.com megnyitása ↗",
+    previewCode: "Code.gs megtekintése",
+    s2Title: "Közzététel Webalkalmazásként (30 mp)",
+    s2Items: [
+      "A Google Apps Script szerkesztőben jelölj ki mindent, <strong>illeszd be a Code.gs kódot</strong> és mentsd el.",
+      "Kattints az <strong>Üzembe helyezés (Deploy) &rarr; Új üzembe helyezés</strong> gombra, majd a fogaskeréknél válaszd a <strong>Webalkalmazás (Web app)</strong> típust.",
+      "Állítsd be: <strong>Futtatás mint: Én (Me)</strong> és <strong>Hozzáférés: Bárki (Anyone)</strong>, majd kattints az <strong>Üzembe helyezés</strong> gombra.",
+      "Engedélyezd egyszer a Drive hozzáférést (ha figyelmeztetést látsz: <em>Speciális &rarr; Tovább a projekthez</em>), majd másold ki a <code>/exec</code> végű URL-t."
+    ],
+    s3Title: "Párosító link létrehozása TV-hez és telefonhoz",
+    s3Desc: "Illeszd be alulra a kapott Google Drive <code>/exec</code> URL-t (vagy írd be: <code>github</code>), és generálj egy titkos szinkron kódot.",
+    genCode: "Véletlen kód generálása",
+    useGist: "GitHub Gist használata",
+    pairLinkLbl: "Beillesztésre kész párosító link",
+    copyWizLink: "Párosító link másolása (App / TV)",
+    testUrl: "Web App URL tesztelése ↗",
+    wizNext: "Következő lépés: Illeszd be ezt a linket Androidon (Beállítások &rarr; Felhő szinkron &rarr; Párosító QR / link beillesztése) vagy LG TV-n (Beállítások &rarr; Névjegy &rarr; Felhő szinkron QR &rarr; Párosító link beillesztése).",
+    copied: "Vágólapra másolva!",
+    codeGen: "Új szinkron kód létrehozva!",
+    errUrl: "Adj meg egy érvényes https://... URL-t (pl. Google Apps Script /exec) vagy írd be: github.",
+    errCode: "A szinkron kód legalább 6 karakter legyen."
+  }
+};
+
+let lang = (navigator.language || "").toLowerCase().startsWith("hu") ? "hu" : "en";
+let reveal = false;
+let pairState = { u: "", c: "" };
+let toastTimer = null;
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2300);
+}
+
+async function copyText(str) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(str);
+      toast(I18N[lang].copied);
+      return;
+    }
+  } catch (_) {}
+  const ta = document.createElement("textarea");
+  ta.value = str;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); toast(I18N[lang].copied); } catch (_) {}
+  ta.remove();
+}
+
+function backendLabel(u) {
+  const s = (u || "").toLowerCase();
+  if (s.includes("script.google.com") || s.includes("script.googleusercontent.com")) return "Google Drive";
+  if (s === "github" || s === "gist" || s.includes("api.github.com")) return "GitHub Secret Gist";
+  return "Cloudflare / Cloud Sync";
+}
+
+function maskCode(c) {
+  if (!c) return "";
+  if (reveal || c.length <= 4) return c;
+  return c.slice(0, 4) + "•".repeat(Math.max(4, c.length - 6)) + c.slice(-2);
+}
+
+function parseHash() {
+  const h = (location.hash || "").replace(/^#/, "");
+  if (!h) return null;
+  const p = new URLSearchParams(h);
+  const u = (p.get("u") || p.get("url") || "").trim();
+  const c = (p.get("c") || p.get("code") || "").trim();
+  if (u && c.length >= 6) return { u, c };
+  return null;
+}
+
+function makePairLink(u, c) {
+  const base = location.origin && location.origin !== "null"
+    ? location.origin + location.pathname
+    : "https://kbarni05.github.io/webos/sync.html";
+  return base + "#u=" + encodeURIComponent(u) + "&c=" + encodeURIComponent(c);
+}
+
+function renderLang() {
+  const d = I18N[lang];
+  document.getElementById("langBtn").textContent = lang === "hu" ? "EN" : "HU";
+  document.querySelectorAll("[data-i]").forEach(el => {
+    const k = el.getAttribute("data-i");
+    if (d[k] !== undefined) el.innerHTML = d[k];
+  });
+  document.getElementById("revealBtn").textContent = reveal ? d.hide : d.show;
+  const ol = document.getElementById("s2List");
+  ol.innerHTML = d.s2Items.map(x => "<li>" + x + "</li>").join("");
+  updateWizard();
+}
+
+function renderPair(st) {
+  pairState = st;
+  document.getElementById("pairBackend").textContent = backendLabel(st.u);
+  document.getElementById("pairUrl").textContent = st.u;
+  document.getElementById("pairCode").textContent = maskCode(st.c);
+  document.getElementById("pairView").classList.remove("hidden");
+  document.getElementById("wizardView").classList.add("hidden");
+}
+
+function updateWizard() {
+  const uRaw = document.getElementById("wizUrl").value.trim();
+  const cRaw = document.getElementById("wizCode").value.trim();
+  const out = document.getElementById("wizOut");
+  const err = document.getElementById("wizErr");
+  if (!uRaw && !cRaw) { out.classList.add("hidden"); err.classList.add("hidden"); return; }
+  const u = (uRaw.toLowerCase() === "github" || uRaw.toLowerCase() === "gist") ? "https://api.github.com/gists" : uRaw;
+  const urlOk = /^https?:\/\/.+/i.test(u);
+  if (!urlOk) {
+    out.classList.add("hidden");
+    err.textContent = I18N[lang].errUrl;
+    err.classList.remove("hidden");
+    return;
+  }
+  if (cRaw.length < 6) {
+    out.classList.add("hidden");
+    err.textContent = I18N[lang].errCode;
+    err.classList.remove("hidden");
+    return;
+  }
+  err.classList.add("hidden");
+  const link = makePairLink(u, cRaw);
+  document.getElementById("wizLink").textContent = link;
+  const hb = document.getElementById("healthBtn");
+  hb.href = u;
+  hb.classList.toggle("hidden", u.includes("api.github.com"));
+  out.classList.remove("hidden");
+}
+
+function genRandomCode() {
+  const alpha = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const arr = new Uint8Array(12);
+  (window.crypto || window.msCrypto).getRandomValues(arr);
+  let out = "";
+  for (let i = 0; i < 12; i++) {
+    if (i === 4 || i === 8) out += "-";
+    out += alpha[arr[i] % alpha.length];
+  }
+  return out;
+}
+
+document.getElementById("gsPreview").textContent = CODE_GS;
+document.getElementById("langBtn").onclick = () => { lang = lang === "hu" ? "en" : "hu"; renderLang(); };
+document.getElementById("copyGsBtn").onclick = () => copyText(CODE_GS);
+document.getElementById("copyPairBtn").onclick = () => copyText(makePairLink(pairState.u, pairState.c));
+document.getElementById("copyUrlBtn").onclick = () => copyText(pairState.u);
+document.getElementById("copyCodeBtn").onclick = () => copyText(pairState.c);
+document.getElementById("revealBtn").onclick = () => {
+  reveal = !reveal;
+  document.getElementById("pairCode").textContent = maskCode(pairState.c);
+  document.getElementById("revealBtn").textContent = reveal ? I18N[lang].hide : I18N[lang].show;
+};
+document.getElementById("openWizardBtn").onclick = () => {
+  document.getElementById("pairView").classList.add("hidden");
+  document.getElementById("wizardView").classList.remove("hidden");
+  document.getElementById("wizUrl").value = pairState.u;
+  document.getElementById("wizCode").value = pairState.c;
+  updateWizard();
+};
+document.getElementById("genCodeBtn").onclick = () => {
+  const c = genRandomCode();
+  document.getElementById("wizCode").value = c;
+  updateWizard();
+  toast(I18N[lang].codeGen);
+};
+document.getElementById("useGistBtn").onclick = () => {
+  document.getElementById("wizUrl").value = "https://api.github.com/gists";
+  document.getElementById("wizCode").placeholder = "ghp_... (GitHub token with gist scope)";
+  updateWizard();
+};
+document.getElementById("copyWizLinkBtn").onclick = () => copyText(document.getElementById("wizLink").textContent);
+document.getElementById("wizUrl").addEventListener("input", updateWizard);
+document.getElementById("wizCode").addEventListener("input", updateWizard);
+
+const parsed = parseHash();
+renderLang();
+if (parsed) renderPair(parsed);
+window.addEventListener("hashchange", () => {
+  const p = parseHash();
+  if (p) renderPair(p);
+});
+</script>
+</body>
+</html>

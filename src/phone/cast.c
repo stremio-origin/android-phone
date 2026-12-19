@@ -92,7 +92,7 @@ static void parse_desc(Tv *t) {
   const char *keys[3] = { "friendlyName", "modelName", "manufacturer" }; char *dst[3] = { t->name, t->model, NULL }; char man[96] = "";
   for (int k = 0; k < 3; k++) { char open[48]; snprintf(open, sizeof open, "<%s>", keys[k]); char *p = strstr((char *)b, open); if (!p) continue; p += strlen(open); char *e = strchr(p, '<'); if (!e) continue;
     char *d = k < 2 ? dst[k] : man; size_t n = (size_t)(e - p); if (n > 95) n = 95; memcpy(d, p, n); d[n] = 0; }
-  if (!t->kind) t->kind = strstr(man, "LG") ? K_LG : strstr(man, "Samsung") ? K_SAMSUNG : strstr((char *)b, "Android") || strstr((char *)b, "Google") || strstr((char *)b, "BRAVIA") || strstr((char *)b, "SHIELD") || strstr(man, "Amazon") ? K_ANDROID : K_OTHER;
+  if (!t->kind) t->kind = strstr(man, "LG") ? K_LG : strstr(man, "Samsung") ? K_SAMSUNG : strstr((char *)b, "Android") || strstr((char *)b, "Google TV") || strstr((char *)b, "BRAVIA") || strstr((char *)b, "SHIELD") || strstr(man, "Amazon") ? K_ANDROID : K_OTHER; /* (#7: never misclassify non-Android-TV Chromecast dongles/Nest speakers via bare "Google") */
   if (t->kind == K_SAMSUNG && !strncmp(t->name, "[TV] ", 5)) memmove(t->name, t->name + 5, strlen(t->name + 5) + 1);
   free(b);
 }
@@ -676,9 +676,9 @@ static void sh_draw(float a) {
     static Tween lit[16]; tween_to(&lit[i], on ? 1 : 0, 0.3f, EASE_WEB); tween_tick(&lit[i], phDt); float lk = lit[i].v; /* (connected: it lights, smoothly) */
     gfx_rrect(rx, ry, rw, rowH, rr, col_mix(WHITE_A(off ? 6 : 10 + (int)(16 * pk)), WHITE_A(24), lk)); gfx_ring(rx, ry, rw, rowH, rr, 1, col_mix(WHITE_A(18), WHITE_A(60), lk));
     float dc = 52, dx = rx + 18, dcy = ry + rowH / 2; gfx_circle(dx + dc / 2, dcy, dc / 2, col_mix(WHITE_A(12), WHITE_A(235), lk)); icon_draw(on ? "ph_cast_on" : "ph_tv", dx + dc / 2 - 14, dcy - 14, 28, col_mix(WHITE_A(off ? 110 : 230), RGB(14, 12, 20), lk));
-    const char *mk = t->kind == K_LG ? "LG" : t->kind == K_SAMSUNG ? "Samsung" : t->kind == K_ANDROID ? "Android TV" : "";
+    const char *mk = (fail && t->err[0]) ? t->err : (t->kind == K_LG ? "LG" : t->kind == K_SAMSUNG ? "Samsung" : t->kind == K_ANDROID ? "Android TV" : "");
     float tx = dx + dc + 16, tw = rw - (tx - rx) - (on ? 170 : 64), l1 = text_line_height(F_BODY - 2), l2 = mk[0] ? text_line_height(F_TINY) + 2 : 0, ty = dcy - (l1 + l2) / 2;
-    text_draw(t->name, tx, ty, F_BODY - 2, 700, off ? TXT2 : TXT, 0, tw, ALIGN_START); if (mk[0]) text_draw(mk, tx, ty + l1 + 2, F_TINY, 600, TXT3, 0, tw, ALIGN_START);
+    text_draw(t->name, tx, ty, F_BODY - 2, 700, off ? TXT2 : TXT, 0, tw, ALIGN_START); if (mk[0]) text_draw(mk, tx, ty + l1 + 2, F_TINY, 600, (fail && t->err[0]) ? RGB(0xef, 0x8f, 0x8a) : TXT3, 0, tw, ALIGN_START); /* (#7: show failure reason clearly instead of silent red dot) */
     gfx_scale_pop();
     if (busy2) spinner(rx + rw - 36, dcy, 12); else if (fail) gfx_circle(rx + rw - 36, dcy, 5, RGB(0xef, 0x8f, 0x8a));
     if (on) { const char *dl = T("Disconnect"); float pw = text_width(dl, F_TINY + 1, 700, 0) + 32, ph = 44, px = rx + rw - 18 - pw, py = dcy - ph / 2; gfx_rrect(px, py, pw, ph, ph / 2, WHITE_A(ph_pressed(px, py, pw, ph) ? 40 : 16));

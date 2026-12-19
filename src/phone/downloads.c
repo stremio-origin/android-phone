@@ -70,7 +70,7 @@ static void load(void) {
     snprintf(d->name, sizeof d->name, "%s", js_str(o, "name", "")); snprintf(d->ep, sizeof d->ep, "%s", js_str(o, "ep", "")); snprintf(d->group, sizeof d->group, "%s", js_str(o, "group", "")); snprintf(d->gid, sizeof d->gid, "%s", js_str(o, "gid", "")); snprintf(d->poster, sizeof d->poster, "%s", js_str(o, "poster", ""));
     snprintf(d->bg, sizeof d->bg, "%s", js_str(o, "bg", "")); snprintf(d->url, sizeof d->url, "%s", js_str(o, "url", "")); snprintf(d->file, sizeof d->file, "%s", js_str(o, "file", "")); snprintf(d->info, sizeof d->info, "%s", js_str(o, "info", "")); d->wifi = (int)js_num(o, "wifi", 0); d->seq = (int)js_num(o, "seq", 0);
     d->size = (long long)js_num(o, "size", 0); d->got = (long long)js_num(o, "got", 0); d->state = (int)js_num(o, "state", DL_QUEUED);
-    { const cJSON *r = js_arr(o, "rg"), *p2; if (r) cJSON_ArrayForEach(p2, r) { if (d->nrg >= 24) break; d->rg[d->nrg][0] = (long long)cJSON_GetArrayItem(p2, 0)->valuedouble; d->rg[d->nrg][1] = (long long)cJSON_GetArrayItem(p2, 1)->valuedouble; d->nrg++; } if (d->nrg) d->got = rg_cov(d); } }
+    { const cJSON *r = js_arr(o, "rg"), *p2; if (r) cJSON_ArrayForEach(p2, r) { if (d->nrg >= 24) break; const cJSON *a0 = cJSON_GetArrayItem(p2, 0), *a1 = cJSON_GetArrayItem(p2, 1); if (!cJSON_IsNumber(a0) || !cJSON_IsNumber(a1)) continue; d->rg[d->nrg][0] = (long long)a0->valuedouble; d->rg[d->nrg][1] = (long long)a1->valuedouble; d->nrg++; } if (d->nrg) d->got = rg_cov(d); } }
   for (int i = 0; i < nd; i++) if (D[i].state == DL_CHOOSING) q_push(i); /* (stopped while finding its stream: found again) */
   if (p2p_unsteady()) { int n = 0; for (int i = 0; i < nd; i++) if (is_p2p(&D[i]) && (D[i].state == DL_QUEUED || D[i].state == DL_RUNNING)) { D[i].state = DL_PAUSED; n++; } if (n) fprintf(stderr, "[dl] the engine went down with the app twice: %d torrent(s) wait for a hand\n", n); } /* (never a crash at every start) */
 }
@@ -342,8 +342,76 @@ static void info_of(const Stream *s, char *o, size_t c) { snprintf(o, c, "%s\n%s
 static char pgId[64], pgGroup[160]; static double pgAt; /* (a title's streams being picked by hand: the group it joins) */
 void ph_dl_group_next(const char *id, const char *group) { snprintf(pgId, sizeof pgId, "%s", id ? id : ""); snprintf(pgGroup, sizeof pgGroup, "%s", group ? group : ""); pgAt = app_now(); }
 void ph_coll_group(const char *key, const char *name, char *out, size_t cap) { char nm[120]; snprintf(nm, sizeof nm, "%s", name ? name : ""); for (int k = (int)strlen(nm); k > 0 && (nm[k] & 0xC0) == 0x80; k--) nm[k] = 0; /* (never cut inside a letter) */ snprintf(out, cap, "coll:%s\x1f%s", key, nm); }
-int ph_dl_group_is_coll(const Dl *d) { return !strncmp(d->group, "coll:", 5); }
-const char *ph_dl_group_name(const Dl *d) { if (!ph_dl_group_is_coll(d)) return d->group; const char *u = strchr(d->group, '\x1f'); return u ? u + 1 : d->group + 5; }
+int ph_dl_group_is_coll(const Dl *d) { return d && !strncmp(d->group, "coll:", 5); }
+int ph_dl_group_is_custom(const Dl *d) { return d && !strncmp(d->group, "custom:", 7); }
+int ph_dl_group_is_multi(const Dl *d) { return ph_dl_group_is_coll(d) || ph_dl_group_is_custom(d); }
+const char *ph_dl_group_name(const Dl *d) {
+  if (!d) return "";
+  if (ph_dl_group_is_custom(d)) return d->group + 7;
+  if (!ph_dl_group_is_coll(d)) return d->group;
+  const char *u = strchr(d->group, '\x1f'); return u ? u + 1 : d->group + 5;
+}
+void ph_dl_set_group(int i, const char *group) {
+  load(); if (i < 0 || i >= nd) return;
+  snprintf(D[i].group, sizeof D[i].group, "%s", group ? group : "");
+  save();
+}
+void ph_dl_ungroup(const char *group) {
+  load(); if (!group || !*group) return;
+  int ch = 0;
+  for (int i = 0; i < nd; i++) if (!strcmp(D[i].group, group)) { D[i].group[0] = 0; ch = 1; }
+  if (ch) save();
+}
+static void dl_remap_idx(const int *map, int n);
+void ph_dl_move_item(int from, int to) {
+  load(); if (from < 0 || from >= nd || to < 0 || to >= nd || from == to) return;
+  int map[MAXD];
+  for (int i = 0; i < nd; i++) {
+    if (i == from) map[i] = to;
+    else if (from < to && i > from && i <= to) map[i] = i - 1;
+    else if (from > to && i >= to && i < from) map[i] = i + 1;
+    else map[i] = i;
+  }
+  Dl tmp = D[from];
+  if (from < to) memmove(&D[from], &D[from + 1], (size_t)(to - from) * sizeof(Dl));
+  else memmove(&D[to + 1], &D[to], (size_t)(from - to) * sizeof(Dl));
+  D[to] = tmp;
+  dl_remap_idx(map, nd);
+  save();
+}
+static int dl_same_grp_(const Dl *a, const Dl *b) {
+  if (!a->group[0] || strcmp(a->group, b->group)) return 0;
+  return ph_dl_group_is_multi(a) || !strcmp(a->id, b->id);
+}
+void ph_dl_move_card(int firstIdx, int dir) {
+  load(); if (firstIdx < 0 || firstIdx >= nd || (dir != -1 && dir != 1)) return;
+  /* build ordered list of top-level card first-indices */
+  int cards[256], nc = 0, ci = -1;
+  for (int i = 0; i < nd && nc < 256; i++) {
+    int dup = 0;
+    if (D[i].group[0]) { for (int j = 0; j < i; j++) if (dl_same_grp_(&D[j], &D[i])) { dup = 1; break; } }
+    if (dup) continue;
+    if (i == firstIdx) ci = nc;
+    cards[nc++] = i;
+  }
+  int ti = ci + dir;
+  if (ci < 0 || ti < 0 || ti >= nc) return;
+  /* swap card ci and card ti in the top-level order, then rebuild D[] preserving intra-group order */
+  int sw = cards[ci]; cards[ci] = cards[ti]; cards[ti] = sw;
+  Dl *out = malloc((size_t)nd * sizeof(Dl)); if (!out) return;
+  int map[MAXD]; for (int i = 0; i < nd; i++) map[i] = i;
+  int no = 0;
+  for (int c = 0; c < nc; c++) {
+    int fi = cards[c];
+    if (D[fi].group[0]) {
+      for (int i = 0; i < nd; i++) if (dl_same_grp_(&D[i], &D[fi])) { map[i] = no; out[no++] = D[i]; }
+    } else {
+      map[fi] = no; out[no++] = D[fi];
+    }
+  }
+  if (no == nd) { memcpy(D, out, (size_t)nd * sizeof(Dl)); dl_remap_idx(map, nd); save(); }
+  free(out);
+}
 static int dl_add_(const Item *it, const char *vid, const char *ep, const Stream *s, const char *group, int quiet) {
   if ((!group || !*group) && pgId[0] && !strcmp(pgId, it->id) && app_now() - pgAt < 600) { group = pgGroup; pgId[0] = 0; } /* (picked from a collection's page) */
   load(); if (s->p2p ? !p2p_available() : strncmp(s->url, "http", 4) != 0) { if (!quiet) toast(s->p2p ? T("Torrents need the app\xe2\x80\x99s engine: pick a direct link") : T("This stream can\xe2\x80\x99t be downloaded: pick another"), 2600, NULL); return 0; }
@@ -356,11 +424,13 @@ static int dl_add_(const Item *it, const char *vid, const char *ep, const Stream
   return 1;
 }
 static void sv_drop(const char *id, const char *vid);
+static void dl_remove_qidx(int i);
 void ph_dl_remove(int i) { load(); if (i < 0 || i >= nd) return;
   if (is_p2p(&D[i])) { char k2[200]; key_of(i, k2, sizeof k2); for (int k = 0; k < NL; k++) if (!strcmp(k2, TDL[k].key)) { TDL[k].ahead = 0; TDL[k].url[0] = 0; TDL[k].key[0] = 0; TDL[k].tries = 0; } if (!strcmp(k2, tdWant)) tdWant[0] = 0; pxAt = 0; tdWait = 0; } /* (a torrent gone: the next one at once) */
   sv_drop(D[i].id, D[i].vid); /* (anything reading it stops) */ if (eng() && D[i].gid[0]) eng()->remove(D[i].gid, 1); remove(D[i].file);
   for (int k = 0; k < NL; k++) { Wk *w = &WK[k]; Td *t = &TDL[k]; if (w->busy && w->idx == i) { w->stop = 1; D[i].state = DL_PAUSED; } if (w->busy && w->idx > i) w->idx--; else if (w->busy && w->idx == i) w->idx = -1;
     if (t->on && t->idx == i) { t->on = 0; t->res = 0; t->idx = -1; p2p_fetch_end(t->fx); t->fx = 0; t->url[0] = 0; } else if (t->idx > i) t->idx--; }
+  dl_remove_qidx(i);
   memmove(&D[i], &D[i + 1], (size_t)(nd - i - 1) * sizeof *D); nd--; save(); }
 void ph_dl_pause(int i) { load(); if (i < 0 || i >= nd) return; if (eng() && D[i].gid[0]) { if (D[i].state == DL_RUNNING || D[i].state == DL_QUEUED) { eng()->pause(D[i].gid); D[i].state = DL_PAUSED; } else if (D[i].state == DL_PAUSED || D[i].state == DL_FAILED) { eng()->resume(D[i].gid); D[i].state = DL_RUNNING; } D[i].userAt = app_now(); fprintf(stderr, "[dl] %s %s by hand\n", D[i].name, D[i].state == DL_PAUSED ? "paused" : "resumed"); save(); return; } if (D[i].state == DL_RUNNING) { int k = lane_of(i); if (k >= 0) WK[k].stop = 1; D[i].state = DL_PAUSED; } else if (D[i].state == DL_QUEUED) D[i].state = DL_PAUSED; else if (D[i].state == DL_PAUSED || D[i].state == DL_FAILED) D[i].state = DL_QUEUED; save(); }
 /* ---- playing a download that is still coming, from the phone: a tiny server on the phone's own address feeds the
@@ -470,6 +540,19 @@ int ph_dl_cast(int i) { load(); if (i < 0 || i >= nd || D[i].state != DL_DONE ||
    download as its stream comes (or saying none suits) */
 #define MAXQ 200
 static Item qIt; static int qIdx[MAXQ], qN, qAt, qBusy;
+static void dl_remap_idx(const int *map, int n) {
+  for (int k = 0; k < NL; k++) {
+    if (WK[k].busy && WK[k].idx >= 0 && WK[k].idx < n) WK[k].idx = map[WK[k].idx];
+    if (TDL[k].idx >= 0 && TDL[k].idx < n) TDL[k].idx = map[TDL[k].idx];
+  }
+  for (int k = 0; k < qN; k++) if (qIdx[k] >= 0 && qIdx[k] < n) qIdx[k] = map[qIdx[k]];
+}
+static void dl_remove_qidx(int rem) {
+  for (int k = 0; k < qN; k++) {
+    if (qIdx[k] == rem) qIdx[k] = -1;
+    else if (qIdx[k] > rem) qIdx[k]--;
+  }
+}
 static void q_next(void);
 static void on_best_status(const char *t, void *ud) { (void)t; (void)ud; }
 static void on_best_done(const Stream *s, const BestRate *r, void *ud) { (void)r; (void)ud; int i = qAt > 0 ? qIdx[qAt - 1] : -1; qBusy = 0;

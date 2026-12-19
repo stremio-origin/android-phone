@@ -34,6 +34,7 @@ int      net_running_ms(unsigned id); /* how long a worker has been on this requ
 /* synchronous fetch for worker threads of other modules (images); returns malloc'd body or NULL */
 unsigned char *net_fetch_sync(const char *url, size_t *len, int *status, int timeoutMs);
 void net_fetch_stats(long *n, long *fresh); /* the synchronous fetches so far, and how many opened a new connection */
+int net_is_lan_url(const char *url); /* 1: a home-network / loopback address (LAN IP ranges, .local, a single label) */
 /* the same with one extra request header ("Authorization: Bearer ..."), NULL for none */
 unsigned char *net_fetch_sync_hdr(const char *url, const char *extraHeader, size_t *len, int *status, int timeoutMs);
 /* a blocking POST on a handle of its own (headers: a NULL-ended list of "Name: value"): the status, 0 for no answer */
