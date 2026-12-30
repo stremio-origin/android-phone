@@ -233,6 +233,8 @@ int text_init(const char *assetDir, float surfaceScale) {
 }
 void text_set_rtl(int r) { uiRtl = !!r; shapeRtl = uiRtl; }
 int text_rtl(void) { return uiRtl; }
+static int ltrHold; /* alignment only: words are still shaped and ordered by their own script */
+void text_ltr_hold(int on) { ltrHold = on; }
 static unsigned frameNo;
 static Uint64 frameT0;
 void text_frame_begin(void) { budgetLines = 0; frameNo++; atlas_frame(); frameT0 = SDL_GetPerformanceCounter(); syncMs = 0; text_take(); }
@@ -729,7 +731,7 @@ float text_draw(const char *utf8, float x, float y, int px, int weight, uint32_t
   if (!utf8 || !*utf8) return 0;
   const SbLine *l = text_line(utf8, px, weight, tracking, maxW);
   if (!l) return 0;
-  { int r = uiRtl && !gfx_mirrored(); if (align == ALIGN_START) align = r ? ALIGN_RIGHT : ALIGN_LEFT; else if (align == ALIGN_END) align = r ? ALIGN_LEFT : ALIGN_RIGHT; } /* (mirrored: laid out left to right, the mirror turns it) */
+  { int r = uiRtl && !ltrHold && !gfx_mirrored(); if (align == ALIGN_START) align = r ? ALIGN_RIGHT : ALIGN_LEFT; else if (align == ALIGN_END) align = r ? ALIGN_LEFT : ALIGN_RIGHT; } /* (mirrored: laid out left to right, the mirror turns it) */
   float dx = align == ALIGN_CENTER ? -l->width / 2 : align == ALIGN_RIGHT ? -l->width : 0;
   /* the bitmap is 2 px wider on the left (glyph overhang) */
   gfx_alpha_tex_uv(l->tex, x + dx - 2.0f / sscale, y - l->top, (float)l->w, (float)l->h, color, l->u0, l->v0, l->u1, l->v1);
@@ -823,7 +825,7 @@ int text_draw_wrapped(const char *utf8, float x, float y, float maxW, int maxLin
   int miss = 0; for (int i = 0; i < nl; i++) if (!text_line(lines[i], px, weight, tracking, (i == nl - 1 && ell) ? maxW : 0)) miss = 1;
   if (miss) return nl;
   float lh = lineHeight > 0 ? lineHeight : text_line_height(px);
-  int rr = uiRtl && !gfx_mirrored(), al = align == ALIGN_START ? (rr ? ALIGN_RIGHT : ALIGN_LEFT) : align == ALIGN_END ? (rr ? ALIGN_LEFT : ALIGN_RIGHT) : align;
+  int rr = uiRtl && !ltrHold && !gfx_mirrored(), al = align == ALIGN_START ? (rr ? ALIGN_RIGHT : ALIGN_LEFT) : align == ALIGN_END ? (rr ? ALIGN_LEFT : ALIGN_RIGHT) : align;
   for (int i = 0; i < nl; i++) /* x is the anchor, as in text_draw: the left edge, the centre or the right edge */
     text_draw(lines[i], x, y + i * lh, px, weight, color, tracking, (i == nl - 1 && ell) ? maxW : 0, al);
   return nl;

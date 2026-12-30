@@ -32,6 +32,7 @@ void mkv_keep_raw(int on) { keepRaw = on; }
 #define FULL_TRACK_MAX 8000             /* above this many lines, only around the playhead */
 #define KEEP_BEHIND_S 60.0              /* tracks not chosen keep only this much around the playhead */
 #define KEEP_AHEAD_S 150.0
+#define P2P_SYNC_BEHIND_S 120.0         /* torrents, Auto-sync: what has just played is on the phone; further back is not asked */
 #define SEL_MAX 20000                   /* the chosen track keeps everything up to this many lines... */
 #define SEL_BEHIND_S 600.0              /* ...then this window */
 #define SEL_AHEAD_S 900.0
@@ -143,6 +144,7 @@ struct MkvSession {
   int tapSeen, tapLines, tapSaid, tapHeld; double tapLo, tapHi, tapAt;
   struct { int num; double st; long long dur; unsigned char *p; long n; } *early; int nearly; long earlyBytes;
   unsigned char *rawPend; long rawN; long long rawAt;
+  double syncBehind, syncAhead, playedFrom; /* Auto-sync's wider window (0: none); where playback has run on from since the last jump */
   int tapOpen, tapWanted; double harvestAt; /* (connections of the TV's open through the relay; when the reader was ready: it waits a moment for them before reading itself) */ /* a connection's bytes held from before the tracks were known, whose connection ended first: parsed here once they are */ /* blocks from the TV's bytes before the index was read: kept as they came, taken once it is */ /* the TV's own bytes, as they pass the app's relay: the film time they cover (the latest connection's, from its first Cluster to its last) and when they last came */ /* keyframes read where they most likely lie (no place in the index): how well that goes in this file */
 };
 
@@ -546,7 +548,7 @@ static void prune(MkvSession *s) {
     TState *t = &s->ts[k]; int sel = t->tr->num == s->sel; double lo, hi;
     if (t->tr->kind == 3) { if (sel) { lo = now - PIC_BEHIND_S; hi = now + PIC_AHEAD_S; } else if (s->tapSeen) { lo = now - TAP_PIC_BEHIND_S; hi = now + TAP_PIC_AHEAD_S; } else { lo = 1e18; hi = -1e18; } } /* (pictures: only the chosen track, only near the playhead; from the TV's own bytes the others too, nearer) */
     else if (sel) { if (t->n <= SEL_MAX) { for (int a = 0; a < t->n; a++) if (t->skey[a]) seen_add(s, t->skey[a]); continue; } lo = now - SEL_BEHIND_S; hi = now + SEL_AHEAD_S; }
-    else { lo = now - KEEP_BEHIND_S; hi = now + KEEP_AHEAD_S; }
+    else { lo = now - fmax(KEEP_BEHIND_S, s->syncBehind); hi = now + fmax(KEEP_AHEAD_S, s->syncAhead); }
     int w = 0, dropped = 0;
     for (int a = 0; a < t->n; a++) {
       Line *c = &t->l[a];
@@ -572,6 +574,10 @@ static int pick(MkvSession *s, int *urgent) {
   if (s->p2p && s->buffered >= 0) hi = now + fmin(P2P_AHEAD_S, s->buffered + P2P_MIN_AHEAD_S); /* a piece not downloaded yet blocks the read (and pulls the engine away from the playhead) */
   int a = 0, z = s->nall; while (a < z) { int m = (a + z) >> 1; if (s->all[m].t < lo) a = m + 1; else z = m; }
   int i; for (i = a; i < s->nall && s->all[i].t <= hi; i++) if (!s->status[i] && pic_ok(s, i)) { *urgent = 1; return i; }
+  if (s->syncBehind > 0) { /* Auto-sync is waiting: what has played (nearest first), then further ahead */
+    double sl = now - s->syncBehind; if (s->p2p) sl = fmax(now - fmin(s->syncBehind, P2P_SYNC_BEHIND_S), s->playedFrom); /* (nothing before the last jump: those pieces may not be here) */
+    for (int k = a - 1; k >= 0 && s->all[k].t >= sl; k--) if (!s->status[k] && pic_ok(s, k)) { *urgent = 1; return k; }
+    if (!s->p2p) for (int k = i; k < s->nall && s->all[k].t <= now + s->syncAhead; k++) if (!s->status[k] && pic_ok(s, k)) { *urgent = 1; return k; } }
   *urgent = 0;
   if (s->p2p || s->sel < 0) return -1;
   TState *sel = ts_of(s, s->sel); if (!sel || sel->total > FULL_TRACK_MAX || sel->tr->kind == 3) return -1; /* (a picture track: never read whole) */
@@ -1053,7 +1059,7 @@ void mkv_tap_feed(void *st, const unsigned char *p, long n) {
 /* ---- the player's side ---- */
 static MkvSession *open_as(const char *url, double startPos, int p2p, int keysOnly) {
   MkvSession *s = calloc(1, sizeof *s); if (!s) return NULL; s->keysOnly = keysOnly;
-  s->url = strdup(url); s->p2p = p2p; s->pos = startPos > 0 ? startPos : 0; s->posAt = mono(); s->buffered = -1; s->sel = -1; s->wantN = -1; s->refs = 2;
+  s->url = strdup(url); s->p2p = p2p; s->pos = startPos > 0 ? startPos : 0; s->playedFrom = s->pos; s->posAt = mono(); s->buffered = -1; s->sel = -1; s->wantN = -1; s->refs = 2;
   pthread_mutex_init(&s->mu, NULL); pthread_cond_init(&s->cv, NULL);
   if (pthread_create(&s->th, NULL, session_main, s)) { s->refs = 1; s->state = MKV_FALLBACK; snprintf(s->err, sizeof s->err, "thread"); return s; }
   pthread_detach(s->th);
@@ -1080,10 +1086,13 @@ void mkv_select(MkvSession *s, int n) {
   if (was != s->sel && s->state == MKV_HARVESTING) { TState *o = ts_of(s, was); if (o && o->tr->kind == 3) prune(s); scan_flag(s); } /* (a picture track let go: its packets freed now, nothing more read for it) */
   pthread_cond_signal(&s->cv); unlock(s);
 }
+void mkv_sync_window(MkvSession *s, double behind, double ahead) {
+  if (!s) return; lock(s); if (s->syncBehind != behind || s->syncAhead != ahead) { s->syncBehind = behind; s->syncAhead = ahead; pthread_cond_signal(&s->cv); } unlock(s);
+}
 void mkv_set_pos(MkvSession *s, double t, double buffered) {
   if (!s || !(t >= 0)) return;
   lock(s); int jumped = fabs(t - now_pos(s)) > 20; s->moving = t > s->pos && t - s->pos < 5; s->pos = t; s->posAt = mono(); s->buffered = buffered >= 0 ? buffered : -1;
-  if (jumped) { s->jumpAt = mono(); s->cur.on = 0; if (s->state == MKV_HARVESTING) prune(s); pthread_cond_signal(&s->cv); }
+  if (jumped) { s->jumpAt = mono(); s->playedFrom = t; s->cur.on = 0; if (s->state == MKV_HARVESTING) prune(s); pthread_cond_signal(&s->cv); }
   unlock(s);
 }
 /* the audio tracks in the file's order, from the head already read for the subtitles (no read of their own) */

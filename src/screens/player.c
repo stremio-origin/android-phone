@@ -861,7 +861,8 @@ static void load_emb_tracks(void) {
 
 /* ---- Auto-sync: the subtitle on (a downloaded one) lined up with the file's own subtitle tracks, read near the
    playhead by the Matroska reader (any language: only when lines are spoken matters). They are waited for while they
-   are being read (a torrent brings them in as its pieces arrive), up to 45 s; the matching then runs on a thread of
+   are being read (the reader is asked for the whole stretch that is matched; a torrent brings it in as its pieces
+   arrive), up to 20 s, then another subtitle stands in; the matching then runs on a thread of
    its own (core/subsync). The answer applies to the lines' original times (running it again never adds up), the delay
    goes back to 0, Reset undoes it. This TV hands its sound to the screen's own decoder, so there is no audio to match
    against: a file with no text tracks (most HTTP and debrid files) is matched against another subtitle made for this
@@ -872,10 +873,11 @@ static struct { SubSync *job; int phase; /* 0 idle, 1 waiting for the reference,
 /* a film time on the downloaded subtitle's own timeline (styled drawing): the sync applied undone; rate: its seconds per film second */
 static double sync_map(double t, double *rate) { if (SY.base && SY.nbase == P.ncues && SY.f > 0) { *rate = 1 / SY.f; return (t - SY.d) / SY.f; } *rate = 1; return t; }
 static void sync_stop(int keepTimes) {
+  mkv_sync_window(mkv, 0, 0);
   if (SY.job) { subsync_drop(SY.job); SY.job = NULL; } SY.phase = 0; SY.st[0] = 0; SY.quiet = 0;
   if (!keepTimes) { free(SY.base); SY.base = NULL; SY.nbase = 0; }
 }
-static void sync_end(const char *why) { if (SY.job) { subsync_drop(SY.job); SY.job = NULL; } SY.phase = 0; if (!SY.quiet) snprintf(SY.st, sizeof SY.st, "%s", why); fprintf(stderr, "[subsync] %s%s\n", SY.quiet ? "(by itself) " : "", why); SY.quiet = 0; refresh_tray(4); }
+static void sync_end(const char *why) { mkv_sync_window(mkv, 0, 0); if (SY.job) { subsync_drop(SY.job); SY.job = NULL; } SY.phase = 0; if (!SY.quiet) snprintf(SY.st, sizeof SY.st, "%s", why); fprintf(stderr, "[subsync] %s%s\n", SY.quiet ? "(by itself) " : "", why); SY.quiet = 0; refresh_tray(4); }
 static void sync_undo(void) { /* Reset: the lines' own times again */
   if (SY.base && SY.nbase == P.ncues) { for (int i = 0; i < P.ncues; i++) { P.cues[i].s = SY.base[2 * i]; P.cues[i].e = SY.base[2 * i + 1]; } cueTimesGen++; }
   sync_stop(0);
@@ -940,7 +942,7 @@ static void sync_tick(void) {
     P.subDelay = 0;
     char n[24]; snprintf(n, sizeof n, "%s%.1f", sh >= 0 ? "+" : "", sh); char st[160]; snprintf(st, sizeof st, "%s %s%s%s", T("Synced"), T1("{n} s", "n", n), fabs(r.f - 1) > 0.001 ? "  ·  " : "", fabs(r.f - 1) > 0.001 ? T("speed fixed") : "");
     int q = SY.quiet; SY.quiet = 0; sync_end(st); toast(q ? T1("Subtitles synced {n} s", "n", n) : SY.st, 3000, NULL); return; }
-  if (now_() < SY.nextAt) return; SY.nextAt = now_() + 0.5;
+  if (now_() < SY.nextAt) return; SY.nextAt = now_() + 0.25;
   /* waiting for the file's own lines near the playhead */
   int st = mkv ? mkv_state(mkv) : MKV_FALLBACK, listed = mkv && st != MKV_FALLBACK && mkv_listed(mkv);
   if (st == MKV_FALLBACK) { sync_by_ref("not a file whose tracks can be read"); return; }
@@ -948,7 +950,7 @@ static void sync_tick(void) {
   double lo = SY.center - SYNC_BEHIND_S, hi = SY.center + SYNC_AHEAD_S; int best = -1, bestN = 0;
   for (int i = 0; i < nt; i++) { if (!tr[i].text) continue; ntext++; int c = mkv_lines_in(mkv, tr[i].n, lo, hi, NULL, 0, NULL, 0); if (c > bestN) { bestN = c; best = tr[i].n; } }
   if (listed && !ntext) { sync_by_ref("no text track in the file"); return; } /* the file has no text tracks at all */
-  if (bestN >= 12) {
+  if (bestN >= 12) { mkv_sync_window(mkv, 0, 0);
     int cap = bestN < 3000 ? bestN : 3000, tcap = cap * 96; MkvLine *ml = malloc((size_t)cap * sizeof *ml); char *tb = malloc((size_t)tcap); SyncLine *rl = malloc((size_t)cap * sizeof *rl);
     Cue *xs = sync_xs();
     if (!ml || !tb || !rl || !xs) { free(ml); free(tb); free(rl); free(xs); sync_end(T("Couldn’t sync")); return; }
@@ -958,10 +960,11 @@ static void sync_tick(void) {
     SY.job = subsync_start(xs, P.ncues, rl, k, SY.center); free(ml); free(tb); free(rl); free(xs); /* (it keeps its own copies) */
     if (!SY.job) { sync_end(T("Couldn’t sync")); return; }
     SY.phase = 2; return; }
-  /* its own tracks are the best reference by far: while they are being read keep waiting, up to 45 s */
-  double limit = listed && st == MKV_HARVESTING ? 45 : 12;
+  /* its own tracks are the best reference by far: while they are being read keep waiting, up to 20 s */
+  if (listed && ntext) mkv_sync_window(mkv, SYNC_BEHIND_S, SYNC_AHEAD_S); /* too few lines near the playhead: the reader fetches the rest of what is matched */
+  double limit = listed && st == MKV_HARVESTING ? 20 : 12;
   if (now_() - SY.t0 > limit) { fprintf(stderr, "[subsync] reference: %d lines near %.0f s after %.0f s\n", bestN, SY.center, now_() - SY.t0);
-    if (ntext) sync_end(T("Still reading the film’s subtitles: try again in a minute")); else sync_by_ref("the file's tracks were not read in time"); }
+    mkv_sync_window(mkv, 0, 0); sync_by_ref("the file's tracks were not read in time"); }
 }
 
 /* ---- audio ---- */

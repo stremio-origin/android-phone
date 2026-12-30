@@ -34,6 +34,7 @@ int  text_init(const char *assetDir, float surfaceScale);
 int  text_sub_weight(int weight, int latin, int arabic);
 void text_set_rtl(int rtl);      /* the UI direction: START/END alignment, base paragraph direction */
 int  text_rtl(void);
+void text_ltr_hold(int on);       /* a layout that stays left to right in an RTL UI (the player): START is left, END is right */
 void text_frame_begin(void);     /* resets the per-frame rasterising budget */
 void text_gc(void);              /* drops lines not drawn lately (call when a screen changes) */
 

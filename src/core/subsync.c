@@ -9,18 +9,20 @@
 #include <stdint.h>
 #include <math.h>
 #include <pthread.h>
+#include <unistd.h>
 
 #define X_MAX 4000          /* the subtitle's lines kept for matching (only those near the reference) */
 #define R_MAX 3000          /* the reference's lines */
 #define TXT_MAX 240         /* bytes of each line's words */
 #define PAIRS_MAX 20000
 #define STEP 0.05
+#define PEAKS 6             /* the best shifts of each frame-rate ratio, scored finely */
 static const double SCALES[7] = { 1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25.0 / 24, 24.0 / 25 };
 
 typedef struct { double s, e; uint32_t *w; int nw, n; } WLine; /* w: its distinct words (hashed, sorted); n: all of them */
 typedef struct { SyncRef r; float score; } RefCand;
 struct SubSync {
-  pthread_mutex_t mu; int refs; volatile int cancel, stage; int done; SyncResult res;
+  pthread_mutex_t mu; int refs; volatile int cancel, stage, halt; int done; /* halt: answered, the downloads still on their way are let go */ SyncResult res;
   double center, behind, ahead, range; WLine *x, *r; int nx, nr, total; /* bounded copies: times and hashed words */
   SubQuery q; char cur[SB_SUB_URL], curLang[24]; RefCand *c; int nc, ccap; /* another subtitle as the reference: what to look for */
 };
@@ -120,17 +122,50 @@ static double score(const Ref *R, const double *xs, int n, double dd) {
   return 0.35 * ov / tot + 0.65 * hit / cnt;
 }
 typedef struct { double r, f, d; } Cand;
+/* one frame-rate ratio: its overlap over every shift, the few best peaks scored finely. Each ratio stands alone, so they
+   run side by side on the phone's cores and are merged in their own order: the same answer as one after another */
+typedef struct { double r, d, z; } Fine;
+typedef struct { Fine f[PEAKS * 17]; int n; } Scaled;
+static void scale_search(const SubSync *j, const Ref *R, int si, double *xs, double *ov, Scaled *out) {
+  double fs = SCALES[si], rg = j->range, W0 = R->W0, W1 = R->W1; int n = 0, nd = (int)(2 * rg / 0.2) + 1; out->n = 0; /* a subtitle timed for another frame rate is the right one stretched from 0 */
+  for (int i = 0; i < j->nx; i++) { double a = j->x[i].s * fs, b = j->x[i].e * fs; if (b > W0 - rg - 5 && a < W1 + rg + 5) { xs[2 * n] = a; xs[2 * n + 1] = b; n++; } }
+  if (n < 6) return;
+  double sum = 0, sq = 0; int nv = 0;
+  for (int k = 0; k < nd && !j->cancel; k++) { double dd = -rg + k * 0.2, o = 0, tot = 0;
+    for (int q = 0; q < n; q++) { double s1 = xs[2 * q] + dd, e1 = xs[2 * q + 1] + dd; if (e1 <= W0 || s1 >= W1) continue; tot += fmin(e1, W1) - fmax(s1, W0); o += cover(R, s1, e1); }
+    ov[k] = tot >= 20 ? o / tot : -1; if (ov[k] >= 0) { sum += ov[k]; sq += ov[k] * ov[k]; nv++; } }
+  if (nv < 3 || j->cancel) return;
+  double mean = sum / nv, sd = sqrt(fmax(sq / nv - mean * mean, 1e-9));
+  int pk[PEAKS], np = 0; /* the best local peaks of the overlap */
+  for (int k = 0; k < nd; k++) { if (ov[k] < 0) continue; int top = 1; for (int q = k - 3; q <= k + 3 && top; q++) if (q >= 0 && q < nd && q != k && (ov[q] > ov[k] || (ov[q] == ov[k] && q < k))) top = 0; if (!top) continue;
+    if (np < PEAKS) pk[np++] = k; else { int w = 0; for (int q = 1; q < PEAKS; q++) if (ov[pk[q]] < ov[pk[w]]) w = q; if (ov[k] > ov[pk[w]]) pk[w] = k; } }
+  for (int p = 0; p < np && !j->cancel; p++) { double z = (ov[pk[p]] - mean) / sd;
+    for (int s = 0; s <= 16; s++) { double fd = -rg + pk[p] * 0.2 - 0.4 + s * STEP, r = score(R, xs, n, fd); if (r < 0) continue; out->f[out->n++] = (Fine){ r, fd, z }; } }
+}
+typedef struct { const SubSync *j; const Ref *R; Scaled *out; int first, step, ok; pthread_t th; } ScaleRun;
+static void *scale_main(void *arg) {
+  ScaleRun *w = arg; int nd = (int)(2 * w->j->range / 0.2) + 1;
+  double *xs = malloc((size_t)(w->j->nx ? w->j->nx : 1) * 2 * sizeof *xs), *ov = malloc((size_t)nd * sizeof *ov);
+  if (xs && ov) for (int si = w->first; si < 7; si += w->step) scale_search(w->j, w->R, si, xs, ov, &w->out[si]);
+  free(xs); free(ov); return NULL;
+}
+static void scales_search(const SubSync *j, const Ref *R, Scaled *out) {
+  long cpu = sysconf(_SC_NPROCESSORS_ONLN); int nt = cpu > 4 ? 4 : cpu > 1 ? (int)cpu : 1; ScaleRun w[4];
+  for (int k = 0; k < nt; k++) w[k] = (ScaleRun){ .j = j, .R = R, .out = out, .first = k, .step = nt };
+  for (int k = 1; k < nt; k++) w[k].ok = !pthread_create(&w[k].th, NULL, scale_main, &w[k]);
+  scale_main(&w[0]);
+  for (int k = 1; k < nt; k++) { if (w[k].ok) pthread_join(w[k].th, NULL); else scale_main(&w[k]); }
+}
 /* Every shift within the range at each frame-rate ratio by overlap alone (cheap: one look-up per line), the few best
    shifts of each ratio then scored in 50 ms steps with the line starts and ends too. The winner must beat the best
    answer that puts the subtitle clearly elsewhere; the overlap's peak over its average (z) is logged with the three
    best distinct answers. tm: the winner and its rival for the caller (the references' consensus) */
 typedef struct { Cand best, second; double z; int ok, local; } TimingAns;
-#define PEAKS 6
 static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm) {
   double c = j->center, lo = c - j->behind, hi = c + j->ahead, rg = j->range; int nR = 0;
-  double *RS = malloc(j->nr * sizeof *RS), *RE = malloc(j->nr * sizeof *RE), *xs = malloc(j->nx * 2 * sizeof *xs), *ov = NULL; int *P = NULL; Cand *all = NULL; int ok = 0;
+  double *RS = malloc(j->nr * sizeof *RS), *RE = malloc(j->nr * sizeof *RE), *xs = NULL; int *P = NULL; Cand *all = NULL; Scaled *sc7 = NULL; int ok = 0;
   if (tm) memset(tm, 0, sizeof *tm);
-  if (!RS || !RE || !xs) goto out;
+  xs = malloc((size_t)(j->nx ? j->nx : 1) * 2 * sizeof *xs); if (!RS || !RE || !xs) goto out;
   double W0 = 1e18, W1 = -1e18;
   for (int i = 0; i < j->nr; i++) if (j->r[i].e > lo && j->r[i].s < hi) { RS[nR] = j->r[i].s; RE[nR] = j->r[i].e; nR++; if (j->r[i].s < W0) W0 = j->r[i].s; if (j->r[i].e > W1) W1 = j->r[i].e; }
   if (nR < 6 || W1 - W0 > 4 * 3600) goto out;
@@ -139,24 +174,11 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
   for (int i = 0; i < N; i++) P[i + 1] = P[i] + A[i]; free(A);
   qsort(RS, nR, sizeof *RS, cmp_d); qsort(RE, nR, sizeof *RE, cmp_d);
   Ref R = { RS, RE, nR, P, N, W0, W1 };
-  int nd = (int)(2 * rg / 0.2) + 1; ov = malloc(nd * sizeof *ov);
-  int cap = 7 * PEAKS * 17, na = 0; all = malloc(cap * sizeof *all); if (!all || !ov) goto out;
+  int cap = 7 * PEAKS * 17, na = 0; all = malloc(cap * sizeof *all); sc7 = calloc(7, sizeof *sc7); if (!all || !sc7) goto out;
   Cand best = { -1, 1, 0 }; double bestZ = 0, t0, t1; x_span(j, &t0, &t1);
-  for (int si = 0; si < 7 && !j->cancel; si++) { double fs = SCALES[si]; int n = 0; /* a subtitle timed for another frame rate is the right one stretched from 0 */
-    for (int i = 0; i < j->nx; i++) { double a = j->x[i].s * fs, b = j->x[i].e * fs; if (b > W0 - rg - 5 && a < W1 + rg + 5) { xs[2 * n] = a; xs[2 * n + 1] = b; n++; } }
-    if (n < 6) continue;
-    double sum = 0, sq = 0; int nv = 0;
-    for (int k = 0; k < nd; k++) { double dd = -rg + k * 0.2, o = 0, tot = 0;
-      for (int q = 0; q < n; q++) { double s1 = xs[2 * q] + dd, e1 = xs[2 * q + 1] + dd; if (e1 <= W0 || s1 >= W1) continue; tot += fmin(e1, W1) - fmax(s1, W0); o += cover(&R, s1, e1); }
-      ov[k] = tot >= 20 ? o / tot : -1; if (ov[k] >= 0) { sum += ov[k]; sq += ov[k] * ov[k]; nv++; } }
-    if (nv < 3) continue;
-    double mean = sum / nv, sd = sqrt(fmax(sq / nv - mean * mean, 1e-9));
-    int pk[PEAKS], np = 0; /* the best local peaks of the overlap */
-    for (int k = 0; k < nd; k++) { if (ov[k] < 0) continue; int top = 1; for (int q = k - 3; q <= k + 3 && top; q++) if (q >= 0 && q < nd && q != k && (ov[q] > ov[k] || (ov[q] == ov[k] && q < k))) top = 0; if (!top) continue;
-      if (np < PEAKS) pk[np++] = k; else { int w = 0; for (int q = 1; q < PEAKS; q++) if (ov[pk[q]] < ov[pk[w]]) w = q; if (ov[k] > ov[pk[w]]) pk[w] = k; } }
-    for (int p = 0; p < np && !j->cancel; p++) { double z = (ov[pk[p]] - mean) / sd;
-      for (int s = 0; s <= 16; s++) { double fd = -rg + pk[p] * 0.2 - 0.4 + s * STEP, r = score(&R, xs, n, fd); if (r < 0) continue;
-        if (na < cap) { all[na].r = r; all[na].f = fs; all[na].d = fd; na++; } if (r > best.r) { best.r = r; best.f = fs; best.d = fd; bestZ = z; } } } }
+  scales_search(j, &R, sc7);
+  for (int si = 0; si < 7; si++) for (int i = 0; i < sc7[si].n && na < cap; i++) { const Fine *q = &sc7[si].f[i]; double fs = SCALES[si];
+    all[na].r = q->r; all[na].f = fs; all[na].d = q->d; na++; if (q->r > best.r) { best.r = q->r; best.f = fs; best.d = q->d; bestZ = q->z; } }
   if (best.r < 0 || j->cancel) goto out;
   /* the three best answers that are clearly apart, for the log; the second is the winner's rival */
   Cand top[3]; int nt = 0;
@@ -170,7 +192,7 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
     fprintf(stderr, "[sync] timing over %.0f s (+-%.0f s): %s; margin %.2f, peak z %.1f%s\n", W1 - W0, rg, ln, m, bestZ, ok ? "" : " (unsure)"); }
   if (tm) { tm->best = best; tm->second = nt > 1 ? top[1] : (Cand){ 0, 1, 0 }; tm->z = bestZ; tm->ok = ok; }
 out:
-  free(RS); free(RE); free(xs); free(P); free(all); free(ov); return ok;
+  free(RS); free(RE); free(xs); free(P); free(all); free(sc7); return ok;
 }
 static int match(SubSync *j, SyncResult *r) {
   if (by_text(j, &r->d, &r->f)) { r->st = SYNC_OK; r->byWords = 1; r->score = 1; fprintf(stderr, "[subsync] words d=%.2f f=%.4f\n", r->d, r->f); return 1; }
@@ -231,13 +253,13 @@ SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double c
 #define REF_RANGE 300.0        /* and a wider range of shifts (a subtitle made for another release can be a minute or more off) */
 typedef struct { SubSync *j; unsigned char *b; size_t n, cap, max; } Sink;
 static int sink(const unsigned char *p, size_t n, void *ud) {
-  Sink *s = ud; if (s->j->cancel) return 0; if (!p || !n) return 1; if (s->n + n + 1 > s->max) return 0;
+  Sink *s = ud; if (s->j->cancel || s->j->halt) return 0; if (!p || !n) return 1; if (s->n + n + 1 > s->max) return 0;
   if (s->n + n + 1 > s->cap) { size_t c = s->cap ? s->cap : 65536; while (c < s->n + n + 1) c *= 2; unsigned char *b = realloc(s->b, c); if (!b) return 0; s->b = b; s->cap = c; }
   memcpy(s->b + s->n, p, n); s->n += n; s->b[s->n] = 0; return 1;
 }
 static unsigned char *fetch(SubSync *j, const char *url, size_t max, size_t *len) {
   Sink s = { j, NULL, 0, 0, max }; int st = net_stream_sync(url, 20000, sink, &s);
-  if (st < 200 || st >= 300 || !s.n) { if (!j->cancel) fprintf(stderr, "[sync] reference download failed (HTTP %d, %u bytes)\n", st, (unsigned)s.n); free(s.b); return NULL; }
+  if (st < 200 || st >= 300 || !s.n) { if (!j->cancel && !j->halt) fprintf(stderr, "[sync] reference download failed (HTTP %d, %u bytes)\n", st, (unsigned)s.n); free(s.b); return NULL; }
   *len = s.n; return s.b;
 }
 static void cand_add(SubSync *j, const SyncRef *r) {
@@ -327,6 +349,22 @@ static int agree(const SubSync *j, const RefAns *a, const RefAns *b) {
   if (a->local || b->local) { double l0 = j->center - REF_LOCAL, l1 = j->center + REF_LOCAL; if (l0 > t0) t0 = l0; if (l1 < t1) t1 = l1; } /* (an answer for the playhead's surroundings: compared there) */
   return !apart(a->f, a->d, b->f, b->d, t0, t1);
 }
+/* the next references are downloaded while this one is matched (they were waited for one after another: most of the
+   wait). Which one is asked, in what order, and what counts as an answer are as before */
+#define PREFETCH 3
+typedef struct { SubSync *j; const char *url; unsigned char *b; size_t len; pthread_t th; int state; } Pre; /* state: 0 not asked, 1 on its thread, 2 in */
+static void *pre_main(void *arg) { Pre *p = arg; p->b = fetch(p->j, p->url, REF_BYTES, &p->len); return NULL; }
+static void pre_ask(SubSync *j, Pre *pre, int from) {
+  for (int i = from, n = 0; i < j->nc && n < PREFETCH && j->c[i].score >= 0; i++, n++) { Pre *p = &pre[i]; if (p->state) continue; p->j = j; p->url = j->c[i].r.url;
+    if (!pthread_create(&p->th, NULL, pre_main, p)) p->state = 1; }
+}
+static unsigned char *pre_take(SubSync *j, Pre *pre, int i, size_t *len) {
+  if (!pre) return fetch(j, j->c[i].r.url, REF_BYTES, len);
+  pre_ask(j, pre, i); Pre *p = &pre[i];
+  if (p->state == 1) { pthread_join(p->th, NULL); p->state = 2; } else if (!p->state) return fetch(j, j->c[i].r.url, REF_BYTES, len);
+  unsigned char *b = p->b; *len = p->len; p->b = NULL; return b;
+}
+static void pre_end(Pre *pre, int n) { if (!pre) return; for (int i = 0; i < n; i++) { if (pre[i].state == 1) pthread_join(pre[i].th, NULL); free(pre[i].b); } free(pre); }
 static void *ref_main(void *arg) {
   plat_thread_background(5);
   SubSync *j = arg; SyncResult r = { SYNC_NOREF, 0, 1, 0, 0 }; SubQuery *q = &j->q;
@@ -335,10 +373,11 @@ static void *ref_main(void *arg) {
   if (q->hash[0] && q->type[0] && q->vid[0] && !j->cancel) by_hash(j);
   rank(j);
   { int use = 0; for (int i = 0; i < j->nc; i++) use += j->c[i].score >= 0; fprintf(stderr, "[sync] %d candidate reference(s), %d usable (cinema recordings and split discs left out)\n", j->nc, use); }
+  Pre *pre = calloc((size_t)(j->nc ? j->nc : 1), sizeof *pre);
   RefAns ans[REF_TRIES]; int na = 0, tried = 0, fails = 0, done = 0; double prints[REF_TRIES][3]; int np = 0;
   for (int i = 0; i < j->nc && !j->cancel && tried < REF_TRIES && !done; i++) { const RefCand *c = &j->c[i]; if (c->score < 0) break; tried++;
     fprintf(stderr, "[sync] reference %d: %s from %s, %s, rank %.2f (%s)\n", tried, c->r.lang[0] ? c->r.lang : "?", c->r.from, c->r.hm ? "found by the file's hash" : c->r.own ? "carried by the stream" : c->score >= 3 ? "file name match" : "another subtitle of this video", c->score, c->r.rel[0] ? c->r.rel : c->r.url);
-    j->stage = 1; size_t len = 0; unsigned char *b = fetch(j, c->r.url, REF_BYTES, &len); if (!b) { fails++; continue; }
+    j->stage = 1; size_t len = 0; unsigned char *b = pre_take(j, pre, i, &len); if (!b) { fails++; continue; }
     Cue *cs = NULL; int n = subs_parse_body(b, len, &cs); free(b);
     if (n < 20) { fprintf(stderr, "[sync] reference unreadable (%d lines)\n", n); subs_free(cs, n); fails++; continue; }
     if (same_times(j, cs, n)) { subs_free(cs, n);
@@ -378,7 +417,8 @@ static void *ref_main(void *arg) {
   if (r.st == SYNC_OK) fprintf(stderr, "[sync] lined up: %+.2f s%s\n", r.d, fabs(r.f - 1) > 0.001 ? ", speed fixed" : "");
   else { r.st = na ? SYNC_UNSURE : fails && fails == tried ? SYNC_NOSUB : tried ? SYNC_UNSURE : SYNC_NOREF;
     if (!j->cancel) fprintf(stderr, "[sync] %s\n", r.st == SYNC_UNSURE ? "no reference gave a clear answer" : r.st == SYNC_NOSUB ? "the references could not be read" : "no other subtitle made for this file"); }
-  finish(j, r); return NULL;
+  j->halt = 1; pthread_mutex_lock(&j->mu); j->res = r; j->done = 1; pthread_mutex_unlock(&j->mu); /* answered at once; the downloads not needed are let go after */
+  pre_end(pre, j->nc); release(j); return NULL;
 }
 SubSync *subsync_start_ref(const Cue *X, int nx, double center, const SubQuery *q, const char *curUrl, const char *curLang, const SyncRef *refs, int nrefs) {
   SubSync *j = job_new(center, REF_BEHIND, REF_AHEAD, nx, R_MAX); if (!j) return NULL;

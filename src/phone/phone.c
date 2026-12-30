@@ -135,9 +135,11 @@ int ph_finger(float *x, float *y, float *x0, float *y0, int *held) { *x = F.x; *
 int ph_rtl_mirror(void) { return i18n_rtl() && !player_open(); }
 int ph_settings_direct(void); /* (Settings opened at a page from elsewhere: the swipe back goes there) */
 static Screen sheetHost; /* (below) */
+/* a sheet over the player is a page's sheet all the same: mirrored by itself (the player under it is not) */
+static int sheet_over_player_rtl(void) { return i18n_rtl() && player_open() && app_overlay == &sheetHost; }
 void phone_finger(const SDL_Event *e, int w, int h) { (void)w; (void)h; { extern void app_touch(void); app_touch(); } /* (a finger is activity: what waits for a still screen waits for it too) */
   float x = e->tfinger.x * SB_W, y = e->tfinger.y * SB_H; double now = e->tfinger.timestamp / 1000.0; /* the event's own time (the frame's clock is the same for every event in it) */
-  if (ph_rtl_mirror()) x = SB_W - x; /* (right to left: the pages are drawn mirrored, the finger is read the same way) */
+  if (ph_rtl_mirror() || sheet_over_player_rtl()) x = SB_W - x; /* (right to left: the pages are drawn mirrored, the finger is read the same way) */
   if (e->type == SDL_FINGERDOWN) { if (F.down) return; pressStale = 0; pressR.w = 0; pressNow.w = 0; pressFrame = -1; dragFadeOn = 0; memset(&F, 0, sizeof F); F.down = 1; F.x0 = F.x = F.lx = x; F.y0 = F.y = F.ly = y; F.t0 = app_now(); F.lt = now;
     if (player_open() && app_overlay != &sheetHost) { extern int phone_player_finger(const SDL_Event *e); phone_player_finger(e); F.down = 0; return; } /* the player has its own touch (src/phone/player_phone.c) */
     { extern int app_can_back(void); F.edge = !sheet && !app_overlay && !backGoing && app_can_back() && SCR != SCR_HOME && SCR != SCR_DISC && SCR != SCR_LIB && SCR != SCR_LOGIN && SCR != SCR_SET; (void)ph_settings_direct; F.tabs = !sheet && !app_overlay && !tabGoing && strip_at(SCR) >= 0 && y < SB_H - INS_B - BAR_H - 100; /* (not on the bar or its choices) */ } /* from the left edge of an inner page: maybe a swipe back */
@@ -222,7 +224,7 @@ static void col_off(void) { if (colOn) { colOn = 0; colLift = 1; gfx_offset_push
 static void col_on(void) { if (colLift) { colLift = 0; colOn = 1; gfx_offset_pop(); sb_layout_w -= 2 * colX; } }
 void phone_col_push(float maxW) { if (colOn || SB_W <= maxW + 40) return; colX = (SB_W - maxW) / 2; col_begin(); } /* a page kept to a readable width in the middle (sideways, a tablet) */
 void phone_col_pop(void) { col_end(); }
-static void host_draw(void) { const PhSheet *s = sheet ? sheet : closing; sheetShown = s && sheetA.v > 0.001f; if (!sheetShown) return; float cw = SB_W > 900 ? 760 : SB_W; if (s->wide > 0 && SB_W > SB_H && SB_W > 900) cw = fminf(SB_W - 40, s->wide); if (s->wide < 0 && SB_W > 900) cw = fminf(SB_W - 40, -s->wide); /* (wide < 0: a small sheet, no wider than that on a wide screen) */ colX = (SB_W - cw) / 2; col_begin(); sheetDrawing = 1; s->draw(sheetA.v); sheetDrawing = 0; col_end(); }
+static void host_draw(void) { const PhSheet *s = sheet ? sheet : closing; sheetShown = s && sheetA.v > 0.001f; if (!sheetShown) return; float cw = SB_W > 900 ? 760 : SB_W; if (s->wide > 0 && SB_W > SB_H && SB_W > 900) cw = fminf(SB_W - 40, s->wide); if (s->wide < 0 && SB_W > 900) cw = fminf(SB_W - 40, -s->wide); /* (wide < 0: a small sheet, no wider than that on a wide screen) */ colX = (SB_W - cw) / 2; int mr = i18n_rtl() && player_open() && !gfx_mirrored(); if (mr) { app_rtl_hold(1); gfx_mirror_push(SB_W / 2); } col_begin(); sheetDrawing = 1; s->draw(sheetA.v); sheetDrawing = 0; col_end(); if (mr) { gfx_mirror_pop(); app_rtl_hold(0); } }
 static int host_origin(float *x, float *y) { *x = SB_W / 2; *y = SB_H; return 1; }
 static Screen sheetHost = { NULL, NULL, host_key, host_tick, host_draw, NULL, NULL, NULL, host_origin, NULL };
 void ph_sheet_open(const PhSheet *s) { if (F.down) ph_press_cancel(); if (app_overlay && app_overlay != &sheetHost) return;
